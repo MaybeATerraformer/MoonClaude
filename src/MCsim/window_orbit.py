@@ -543,7 +543,8 @@ class TelaOrbita(QWidget):
         """sim: o modulo simulator; veredito: o texto da barra de cima."""
         super().__init__()
         self.sim = sim
-        self.motores = {n: m for n, m in sim.MOTORES.items() if m.vcisp and m.vcthr}
+        self.motores = {n: m for n, m in (sim.MOTORES | sim.NUCLEARES).items()
+                        if m.vcisp and m.vcthr}
         self.veredito = veredito
         self.resultado, self.diario = None, []
         self.calculando = self.de_novo = False      # so a viagem entre planetas demora

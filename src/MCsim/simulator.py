@@ -9,7 +9,7 @@ import math
 import sys
 
 import caminhos                                         # acha a PySpace em src/libs
-from parameters import ChemEngines, Engine, pairs       # a PySpace
+from parameters import ChemEngines, ChemProp, Engine, NucEngines, pairs      # a PySpace
 import parameters
 import physics                                          # a fisica do voo
 import analise                                          # balanco e verificacoes
@@ -29,6 +29,22 @@ except (ImportError, OSError) as erro:
 MOTORES = {nome: motor
            for pais in (ChemEngines.Russia, ChemEngines.Brazil)
            for nome, motor in vars(pais).items() if isinstance(motor, Engine)}
+
+# Motores nucleares termicos (NTR): o reator esquenta hidrogenio, sem queimar nada. So
+# para o modo Em orbita. Ordem dos dados: Isp mar, Isp vac (s), empuxo mar, vac (kN),
+# massa (kg), pressao da camara (psi), propelente.
+NUCLEARES = {
+    # testado no chao em 1969: en.wikipedia.org/wiki/NERVA
+    "nerva_xe": Engine(710, 841, None, 246.663, 18144, 560, ChemProp.Liquids.lh2),
+    # projetos modernos no papel: ntrs.nasa.gov/citations/20140009572 (tabela 4)
+    "ntr_pequeno": Engine(None, 899.6, None, 33.2, 1730, 600, ChemProp.Liquids.lh2),
+    "ntr_grande": Engine(None, 911.5, None, 113.3, 3305, 1000, ChemProp.Liquids.lh2),
+}
+# e os da PySpace: (Isp vac, empuxo vac, massa, camara, temperatura do nucleo, propelente)
+for _nome, _m in vars(NucEngines.US).items():
+    if isinstance(_m, tuple) and len(_m) == 6:
+        NUCLEARES[_nome] = Engine(None, _m[0], None, _m[1], _m[2], _m[3],
+                                  _m[5] or ChemProp.Liquids.lh2)
 
 # razao de mistura oxidante/combustivel em massa: valores TIPICOS, nao de cada motor
 MISTURA = {"rg1_lox": 2.5, "rp1_lox": 2.5, "kero_lox": 2.5, "lh2_lox": 6.0,
@@ -65,6 +81,8 @@ def nome_do_par(motor):
 
 def massa_no_volume(volume, motor):
     """Propelente (kg) que cabe em 'volume' m^3, pelas densidades da PySpace."""
+    if not isinstance(motor.comb, pairs):           # nuclear: um liquido so
+        return volume * motor.comb.density * 1000
     r = MISTURA[nome_do_par(motor)]
     comb = motor.comb.fuel.density * 1000          # g/cm^3 -> kg/m^3
     oxid = motor.comb.oxidizer.density * 1000
@@ -120,13 +138,19 @@ def propelente_por_unidade(nome, motor, campos):
     return massa_no_volume(volume_do_cilindro(diametro, altura), motor)
 
 
+def _hidrogenio(motor):
+    """O hidrogenio e tao leve que o tanque fica enorme e pesa mais."""
+    fuel = motor.comb.fuel if isinstance(motor.comb, pairs) else motor.comb
+    return fuel.abrev == "LH2"
+
+
 def montar_estagio(nome_estagio, campos, motores_qtd, tanques, do_solo, avisos):
     """Estagio inteiro (kg, N). 'tanques' multiplica as massas por unidade.
 
     campos: motor, diam, alt, cap, un, prop, seca (textos). seca vazia = estima.
     """
     nome_motor = campos["motor"].strip().lower()
-    motor = MOTORES.get(nome_motor)
+    motor = MOTORES.get(nome_motor) or NUCLEARES.get(nome_motor)
     if motor is None:
         raise ValueError(f"{nome_estagio}: motor '{nome_motor}' nao esta na PySpace.")
     if motor.vcisp is None or motor.vcthr is None:
@@ -135,7 +159,7 @@ def montar_estagio(nome_estagio, campos, motores_qtd, tanques, do_solo, avisos):
         raise ValueError(f"{nome_estagio}: {nome_motor} nao tem empuxo ao nivel do mar.")
 
     propelente = propelente_por_unidade(nome_estagio, motor, campos)
-    fracao = 0.12 if motor.comb.fuel.abrev == "LH2" else 0.06
+    fracao = 0.12 if _hidrogenio(motor) else 0.06
     seca = ler_positivo(campos["seca"], f"{nome_estagio}, massa seca")
     estrutura = (seca * 1000 if seca else
                  fracao * propelente + motor.mass * motores_qtd / tanques)
@@ -368,10 +392,12 @@ def texto_do_tanque(t):
         frase = f"{valor:.{casas}f} {t['un']} uteis".replace(".", ",")
     elif capacidade:
         volume = capacidade * UNIDADES[t["un"]]
-    motor = MOTORES.get(t["motor"].strip().lower())
+    nome = t["motor"].strip().lower()
+    motor = MOTORES.get(nome) or NUCLEARES.get(nome)
     if volume and motor:
         massa = massa_no_volume(volume, motor) / 1000
-        par = f"{motor.comb.fuel.abrev}/{motor.comb.oxidizer.abrev}"
+        par = (f"{motor.comb.fuel.abrev}/{motor.comb.oxidizer.abrev}"
+               if isinstance(motor.comb, pairs) else motor.comb.abrev)
         frase += f" = {massa:.1f} t de {par}".replace(".", ",")
     return frase.strip()
 
