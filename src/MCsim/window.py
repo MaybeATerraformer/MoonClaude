@@ -1191,6 +1191,14 @@ class Janela(QMainWindow):
         for chave, valor in m["lancamento"].items():
             self.definir(chave, valor)
         self.trocar_extras(m["extras"])
+        if not self.dados:                  # nada simulado ainda: desenha o foguete aberto
+            try:
+                textos = {k: self.valor(k) for k in self.campos}
+                sim.montar_foguete(textos, sim.ler_campos(dict(textos, inicio="0", fim=""))[2])
+                self.voo = sim.VOO
+            except ValueError:
+                pass                        # o Simular mostra o que esta errado
+            self.mapa.update()
         orbita.abrir_missao(m["orbita"])
         self.tela_manual.cenario.setCurrentText(m["cenario"])
         self.perfis.button(m["modo"]).setChecked(True)
