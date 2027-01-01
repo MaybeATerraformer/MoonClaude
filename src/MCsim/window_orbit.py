@@ -138,7 +138,10 @@ class MapaOrbita(QWidget):
         d, i = r["series"], self.tela.indice()
         perto = self.tela.vista_perto.isChecked()
         if perto:       # o ponto no centro; o zoom abre conforme a nave se afasta
-            maior = max(max(d["dist"][:i + 1]) * 1000, 5000)
+            # vindo da Terra, so conta o que ja voou depois de chegar
+            desde = bisect_right(d["t"], r["inicio"] - 1)
+            perto_dali = d["dist"][desde:i + 1] or d["dist"][i:i + 1]
+            maior = max(max(perto_dali) * 1000, 5000)
             meia = 10 ** math.ceil(math.log10(maior))       # 10, 100, 1.000 km...
             if maior <= meia / 2:
                 meia /= 2
@@ -399,7 +402,7 @@ class TelaOrbita(QWidget):
 
     def _coluna_manobra(self):
         coluna = QVBoxLayout()
-        moldura, corpo = painel("MANOBRA  (órbitas circulares)")
+        moldura, corpo = painel("MANOBRA")
         coluna.addWidget(moldura)
         self.destino = QComboBox()
         self.destino.addItems(["Órbita da Terra", "Lua", "Rendezvous", "L1", "L2"])
@@ -459,7 +462,18 @@ class TelaOrbita(QWidget):
                  ("erro", "Erro de cada queima (cm/s)", "1")), 1):
             lag.addWidget(rotulo(nome), linha, 0)
             lag.addWidget(self.entrada(chave, padrao), linha, 1)
-        lag.setColumnStretch(2, 1)
+        lag.setColumnStretch(4, 1)
+        lag.setHorizontalSpacing(10)
+        # marcado: a nave sai da orbita da Terra em vez de comecar no ponto
+        self.da_terra = QCheckBox("Partir da órbita da Terra")
+        self.da_terra.clicked.connect(self.da_terra_mudou)
+        lag.addWidget(self.da_terra, 0, 2, 1, 2)
+        for linha, (chave, nome, padrao) in enumerate(
+                (("saida", "Órbita de partida (km)", "200"),
+                 ("viagem", "Viagem (dias, vazio = a mais barata)", "")), 1):
+            lag.addWidget(rotulo(nome), linha, 2)
+            lag.addWidget(self.entrada(chave, padrao), linha, 3)
+            self.campos[chave].setEnabled(False)
         self.campos_lag.hide()
         corpo.addWidget(self.campos_lag)
         self.destino.currentIndexChanged.connect(self.destino_mudou)
@@ -583,6 +597,14 @@ class TelaOrbita(QWidget):
             self.campos[chave].setEnabled(self.manter.isChecked())
         self.calcular()
 
+    def da_terra_mudou(self):
+        sai = self.da_terra.isChecked()
+        self.campos["saida"].setEnabled(sai)
+        self.campos["viagem"].setEnabled(sai)
+        self.campos["desvio"].setEnabled(not sai)   # quem viaja chega no ponto
+        (self.vista_longe if sai else self.vista_perto).setChecked(True)
+        self.calcular()
+
     def escolha_mudou(self, _):
         if self.resultado:
             self.calcular()
@@ -624,11 +646,16 @@ class TelaOrbita(QWidget):
                        for _, c in self.linhas_queima]
             carga = numero("carga", "Carga")
             if self.destino.currentIndex() >= 3:
+                viagem = (None, None)
+                if self.da_terra.isChecked():
+                    viagem = (numero("saida", "Orbita de partida"),
+                              numero("viagem", "Tempo de viagem")
+                              if self.campos["viagem"].text().strip() else None)
                 r = lagrange.planejar(
                     self.destino.currentText(), numero("desvio", "Desvio inicial"),
                     numero("dias", "Duracao"), self.manter.isChecked(),
                     numero("intervalo", "Intervalo"), numero("erro", "Erro das queimas"),
-                    estagios, carga, escolha)
+                    estagios, carga, escolha, *viagem)
             elif self.destino.currentIndex() == 2:
                 r = rendezvous.planejar(
                     numero("minha", "Sua orbita"), numero("alvo", "Orbita do alvo"),
@@ -673,7 +700,7 @@ class TelaOrbita(QWidget):
 
         resumo = f"Total: {r['total']:.0f} m/s"
         if r["transferencia"]:
-            nome = "Viagem" if r.get("lua") else "Transferência"
+            nome = "Viagem" if r.get("lua") or r.get("lag") else "Transferência"
             resumo += f"   |   {nome}: {tempo_legivel(r['transferencia'])}"
         if r.get("nota"):
             resumo += "\n" + r["nota"]
@@ -728,6 +755,7 @@ class TelaOrbita(QWidget):
             eixo.set_xlabel(unidade, fontsize=7, labelpad=1)
             eixo.tick_params(labelsize=7)
             eixo.grid(True, alpha=0.4)
+            eixo.ticklabel_format(axis="y", useOffset=False)    # sem "+1.934e2"
             for t in self.resultado["queimas"]:
                 eixo.axvline(t / self.divisor, color=VERMELHO, linestyle="--", linewidth=0.8)
         self.figura.subplots_adjust(left=0.11, right=0.97, top=0.92, bottom=0.11,

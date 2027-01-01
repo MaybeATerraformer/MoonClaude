@@ -131,11 +131,93 @@ def voar(p, desvio_km, dias, manter, intervalo, erro):
     return linhas, queimas, None
 
 
+# =============================================================================
+# A viagem: da orbita da Terra ate o ponto
+# =============================================================================
+# Duas queimas: a ida, no sentido da orbita, e a chegada, que iguala a velocidade
+# com a do ponto. Com o tempo de viagem T fixo, sobram duas perguntas (quanto
+# queimar e em que lugar da orbita) e duas exigencias (chegar no x e no y certos).
+
+def _tentar(p, r1, dv, angulo, T):
+    """Ajusta a ida pelo metodo de Newton. Devolve (total, dv, angulo, linhas) ou None."""
+    sistema = (MU, p.mu_l, p.D, p.w, p.raio_l, 0.0)
+
+    def voo(dv, angulo):
+        v, c, s = orbital.v_circular(r1) + dv, math.cos(angulo), math.sin(angulo)
+        linhas = lunar_preciso.propagar((r1 * c, r1 * s, -v * s, v * c), 0.0, T, sistema)
+        return linhas, p.girar(*linhas[-1])
+
+    for _ in range(30):
+        linhas, d = voo(dv, angulo)
+        if linhas[-1][0] < T - 1:
+            return None                         # o integrador nao chegou ao fim
+        if math.hypot(d[0], d[1]) < 100:        # chegou a menos de 100 m do ponto
+            lua = min(math.hypot(x - p.D * math.cos(p.w * t), y - p.D * math.sin(p.w * t))
+                      for t, x, y, _, _ in linhas)
+            # a partida ja e em r1: se passou mais baixo, rasparia na Terra
+            if (lua < p.raio_l + 50e3
+                    or min(math.hypot(x, y) for _, x, y, _, _ in linhas) < r1 - 1000):
+                return None
+            return dv + math.hypot(d[2], d[3]), dv, angulo, linhas
+        # quanto a chegada muda com um tiquinho a mais de queima e de angulo
+        a, b = voo(dv + 1e-3, angulo)[1], voo(dv, angulo + 1e-7)[1]
+        a = [(a[i] - d[i]) / 1e-3 for i in (0, 1)]
+        b = [(b[i] - d[i]) / 1e-7 for i in (0, 1)]
+        det = a[0] * b[1] - b[0] * a[1]
+        if det == 0:
+            return None
+        muda_dv = -(d[0] * b[1] - b[0] * d[1]) / det
+        muda_ang = -(a[0] * d[1] - a[1] * d[0]) / det
+        freio = min(1.0, 20 / max(abs(muda_dv), 1e-9), 0.1 / max(abs(muda_ang), 1e-9))
+        dv, angulo = dv + freio * muda_dv, angulo + freio * muda_ang
+        if not 2000 < dv < 6000:
+            return None
+    return None
+
+
+def viagem(p, alt1, dias=None):
+    """A ida mais barata de uma orbita de alt1 km ate o ponto.
+
+    dias = tempo de viagem; None procura o que gasta menos (de 2,5 a 7 dias).
+    """
+    r1 = RAIO + alt1 * 1000
+
+    def melhor_em(T, chutes=()):
+        chutes = list(chutes)
+        for apogeu in (1.0, 1.1, 1.4):
+            dv = orbital.vis_viva(r1, (r1 + apogeu * p.x) / 2) - orbital.v_circular(r1)
+            chutes += [(dv, p.w * T - math.pi + extra) for extra in (-0.3, 0.0, 0.3)]
+        achados = [a for a in (_tentar(p, r1, dv, ang, T) for dv, ang in chutes) if a]
+        return min(achados, key=lambda a: a[0]) if achados else None
+
+    if dias:
+        melhor, T = melhor_em(dias * DIA), dias * DIA
+    else:
+        todos = [(melhor_em(k * DIA / 2), k * DIA / 2) for k in range(5, 15)]
+        todos = [(a, T) for a, T in todos if a]
+        melhor, T = min(todos, key=lambda par: par[0][0]) if todos else (None, 0.0)
+        passo = DIA / 4
+        while melhor and passo > DIA / 50:      # refina o tempo em volta do melhor
+            vizinhos = [(_tentar(p, r1, melhor[1], melhor[2] + p.w * s, T + s), T + s)
+                        for s in (-passo, passo)]
+            vizinhos = [(a, t) for a, t in vizinhos if a and a[0] < melhor[0]]
+            if vizinhos:
+                melhor, T = min(vizinhos, key=lambda par: par[0][0])
+            else:
+                passo /= 2
+    if not melhor:
+        raise ValueError("Nao achei uma viagem ate o ponto: tente outro tempo.")
+    total, dv, angulo, linhas = melhor
+    return dict(ida=dv, chegada=total - dv, T=T, angulo=angulo, linhas=linhas, r1=r1)
+
+
 def planejar(nome, desvio_km, dias, manter, intervalo, erro_cm, estagios, carga,
-             escolha=()):
+             escolha=(), partida=None, dias_viagem=None):
     """nome: "L1" ou "L2". desvio_km: quanto a nave comeca fora do ponto.
 
     intervalo: dias entre correcoes. erro_cm: erro de cada queima, em cm/s.
+    partida: altitude (km) da orbita de onde sai a viagem; None = ja no ponto.
+    dias_viagem: tempo de viagem; None = o mais barato.
     """
     if not 0 <= abs(desvio_km) <= 5000:
         raise ValueError("Desvio inicial: use de -5000 a 5000 km.")
@@ -148,11 +230,38 @@ def planejar(nome, desvio_km, dias, manter, intervalo, erro_cm, estagios, carga,
     if not estagios or carga < 0 or any(min(e.values()) <= 0 for e in estagios):
         raise ValueError("Massas, Isp e empuxo precisam ser maiores que zero.")
 
+    if partida is not None:
+        if not orbital.ALT_MIN <= partida <= 2000:
+            raise ValueError(f"Orbita de partida: use de {orbital.ALT_MIN} a 2000 km.")
+        if dias_viagem is not None and not 2 <= dias_viagem <= 10:
+            raise ValueError("Tempo de viagem: use de 2 a 10 dias, ou deixe vazio.")
+
     p = Ponto(nome)
-    linhas, queimas, fim = voar(p, desvio_km, dias, manter, intervalo, erro_cm / 100)
-    dvs = [dv for _, dv in queimas]
+    ida = viagem(p, partida, dias_viagem) if partida is not None else None
+    # quem vem da Terra freia em cima do ponto; o erro da chegada vira o desvio
+    linhas, queimas, fim = voar(p, 0.0 if ida else desvio_km, dias, manter, intervalo,
+                                erro_cm / 100)
+    # (t, desvio girando..., quantas queimas ja foram), com t = 0 no comeco do voo
+    pontos = [(l[0], *p.girar(*l[:5]), l[5]) for l in linhas]
+    extras = []                                 # a ida e a chegada
+    if ida:
+        espera = math.pi / 2 * math.sqrt(ida["r1"]**3 / MU)     # 1/4 de volta antes
+        v1, antes = orbital.v_circular(ida["r1"]), []
+        for i in range(41):
+            t = -espera * (1 - i / 40)
+            ang = ida["angulo"] + math.pi / 2 * (i / 40 - 1)
+            c, s = math.cos(ang), math.sin(ang)
+            antes.append((t + espera, *p.girar(t, ida["r1"] * c, ida["r1"] * s,
+                                               -v1 * s, v1 * c), 0))
+        antes += [(l[0] + espera, *p.girar(*l), 1) for l in ida["linhas"]]
+        chegou = espera + ida["T"]
+        pontos = antes + [(q[0] + chegou, *q[1:5], q[5] + 2) for q in pontos]
+        queimas = [(t + chegou, dv) for t, dv in queimas]
+        extras = [(espera, ida["ida"]), (chegou, ida["chegada"])]
+    corr = [dv for _, dv in queimas]
+    dvs = [dv for _, dv in extras] + corr
     # so a 1a correcao escolhe o estagio; as outras seguem com ele
-    detalhes, estados = orbital.gastar(dvs, estagios, carga, escolha[:1])
+    detalhes, estados = orbital.gastar(dvs, estagios, carga, escolha[:len(extras) + 1])
     falta = sum(q["falta"] for q in detalhes)
     total = sum(dvs)
 
@@ -161,16 +270,15 @@ def planejar(nome, desvio_km, dias, manter, intervalo, erro_cm, estagios, carga,
         gasto.append(gasto[-1] + dv)
     d = {k: [] for k in ("t", "h", "v", "prop", "gasto", "dv", "estagio", "inc",
                          "dist", "gx", "gy")}
-    salto = max(1, math.ceil(len(linhas) / MAX_PONTOS))
-    for i, (t, x, y, vx, vy, n) in enumerate(linhas):
+    salto = max(1, math.ceil(len(pontos) / MAX_PONTOS))
+    for i, (t, dx, dy, dvx, dvy, n) in enumerate(pontos):
         # guarda uma a cada "salto", e sempre a ultima e a chegada em cada queima
-        if i % salto and i + 1 < len(linhas) and linhas[i + 1][5] == n:
+        if i % salto and i + 1 < len(pontos) and pontos[i + 1][5] == n:
             continue
-        dx, dy, dvx, dvy = p.girar(t, x, y, vx, vy)
         dist = math.hypot(dx, dy) / 1000
         d["t"].append(t)
         d["dist"].append(dist)
-        d["h"].append((math.hypot(x, y) - RAIO) / 1000)
+        d["h"].append((math.hypot(dx + p.x, dy) - RAIO) / 1000)
         d["v"].append(math.hypot(dvx, dvy))         # em relacao ao ponto
         d["prop"].append(estados[n]["prop"] / 1000)
         d["gasto"].append(gasto[n])
@@ -180,30 +288,44 @@ def planejar(nome, desvio_km, dias, manter, intervalo, erro_cm, estagios, carga,
         d["gx"].append(dx)
         d["gy"].append(dy)
 
-    voados = d["t"][-1] / DIA
+    # daqui para baixo, so a estadia no ponto conta (sem a viagem)
+    inicio = extras[-1][0] if extras else 0.0
+    estadia = [(t - inicio, dist) for t, dist in zip(d["t"], d["dist"]) if t >= inicio]
+    voados = estadia[-1][0] / DIA
     nota = (f"{nome}: {p.x / 1e6:.0f} mil km da Terra, {abs(p.x - p.D) / 1e6:.0f} mil km "
             f"da Lua. Um desvio dobra a cada {p.dobra / 3600:.0f} h.")
+    if ida:
+        nota += f" Viagem de {ida['T'] / DIA:.1f} dias com Terra e Lua puxando."
     if fim in ("Lua", "Terra"):
         nota += f" A nave bateu na {fim} em {voados:.1f} dias."
     elif fim == "fugiu":
         nota += " A nave escapou: corrija com mais frequência."
     elif manter:
         # a 1a queima so arruma o desvio inicial: fica fora da conta anual
-        nota += (f" {len(dvs)} correções: a 1ª com {dvs[0]:.1f} m/s e depois "
-                 f"{(total - dvs[0]) / voados * 365:.1f} m/s por ano. "
-                 f"Ficou a no máximo {max(d['dist']):.0f} km do ponto.")
+        nota += (f" {len(corr)} correções: a 1ª com {corr[0]:.1f} m/s e depois "
+                 f"{sum(corr[1:]) / voados * 365:.1f} m/s por ano. "
+                 f"Ficou a no máximo {max(dist for _, dist in estadia):.0f} km do ponto.")
     else:
-        longe = next((t for t, dist in zip(d["t"], d["dist"]) if dist > 1000), None)
+        longe = next((t for t, dist in estadia if dist > 1000), None)
         nota += (f" Sem correções, passou de 1.000 km em {longe / DIA:.1f} dias."
                  if longe is not None else " Ainda está a menos de 1.000 km.")
 
     # a tela mostra todas as correcoes em uma linha so
-    resumo = [dict(usados=sorted({k for q in detalhes for k in q["usados"]}),
-                   duracao=max(q["duracao"] for q in detalhes), falta=falta,
-                   descartado=sum(q["descartado"] for q in detalhes))] if dvs else []
-    return dict(lag=True, nome=nome, dvs=[total] if dvs else [], total=total,
+    k = len(extras)
+    resumo, juntas = detalhes[:k], detalhes[k:]
+    nomes, instantes = ["Ida", "Chegada"][:k], [t for t, _ in extras]
+    if corr:
+        resumo = resumo + [dict(
+            usados=sorted({e for q in juntas for e in q["usados"]}),
+            duracao=max(q["duracao"] for q in juntas), falta=sum(q["falta"] for q in juntas),
+            descartado=sum(q["descartado"] for q in juntas))]
+        nomes.append(f"{len(corr)} correções")
+        instantes.append(queimas[0][0])
+    return dict(lag=True, nome=nome, total=total, viagem=bool(ida), inicio=inicio,
+                dvs=[dv for _, dv in extras] + ([sum(corr)] if corr else []),
                 detalhes=resumo, series=d, correcoes=queimas, fim=fim,
                 sobra=-falta if falta > 1e-6 else estados[-1]["dv"],
-                queimas=[queimas[0][0]] if dvs else [], nomes=(f"{len(dvs)} correções",),
-                x=p.x, D=p.D, pontos={n: Ponto(n).x for n in ("L1", "L2")}, raio_lua=p.raio_l, dobra=p.dobra, transferencia=0.0,
-                periodo_inicial=intervalo * DIA, nota=nota)
+                queimas=instantes, nomes=nomes,
+                x=p.x, D=p.D, pontos={n: Ponto(n).x for n in ("L1", "L2")}, raio_lua=p.raio_l, dobra=p.dobra, transferencia=ida["T"] if ida else 0.0,
+                periodo_inicial=(2 * math.pi * math.sqrt(ida["r1"]**3 / MU) if ida
+                                 else intervalo * DIA), nota=nota)
