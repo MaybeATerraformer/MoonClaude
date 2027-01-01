@@ -1167,7 +1167,10 @@ class TelaOrbita(QWidget):
         """A busca entre planetas pode levar muitos segundos: nao congela a janela."""
         self.calculando, self.de_novo = True, False
         self.parar()
-        self.aviso.setText("Procurando a melhor rota entre os planetas...")
+        com = sum(x.currentText() != NINGUEM for x in self.passar)
+        self.aviso.setText("Procurando a melhor rota entre os planetas..."
+                           + (" Com 2 ou 3 estilingues, pode levar mais de um minuto."
+                              if com > 1 else ""))
         pintar(self.aviso, FRACO)
         caixa, destino = {}, self.destino.currentIndex()
 

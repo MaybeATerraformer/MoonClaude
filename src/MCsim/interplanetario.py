@@ -336,29 +336,29 @@ def refinar(rota, inclinacao, r_saida, r_baixo):
 # =============================================================================
 # 3. O plano completo
 # =============================================================================
-def _polir(caminho, pontas, inicio, janela, datas, **mais):
-    """Melhora uma rota achada na grade. Devolve (datas, delta-v), ou None se nao serve."""
+def _polir(caminho, pontas, inicio, janela, rotas_, **mais):
+    """Melhora as rotas achadas na grade: [(datas, delta-v), ou None se nao serve]."""
     passo = max(0.5 * janela / 149 / DIA, 5)
-    datas, total, falta = estilingue.polir(caminho, datas, pontas, passo=passo,
-                                           limites=(inicio, inicio + janela), **mais)
-    return (datas, total) if math.isfinite(total) and falta < 1 else None
+    return [(datas, float(total)) if math.isfinite(total) and falta < 1 else None
+            for datas, total, falta in zip(*estilingue.polir(
+                caminho, rotas_, pontas, passo=passo, limites=(inicio, inicio + janela), **mais))]
 
 
 @lru_cache(maxsize=8)
 def _opcoes_estilingue(caminho, pontas, inicio, janela, limite):
     """{criterio: (datas, delta-v) ou None}, como opcoes(), para rotas com estilingue."""
     _, viagens, dv, todas = _buscar_estilingue(caminho, pontas, inicio, janela)
-    polir = lambda datas, **mais: _polir(caminho, pontas, inicio, janela, datas, **mais)
+    polir = lambda rotas_, **mais: _polir(caminho, pontas, inicio, janela, rotas_, **mais)
 
     # as melhores casas do mapa, longe umas das outras, e o fundo do vale de cada uma
-    vistas, polidas = [], []
+    vistas = []
     for k in np.argsort(dv, axis=None)[:3000]:
         j, i = np.unravel_index(k, dv.shape)
         if not math.isfinite(dv[j, i]) or len(vistas) >= 10:
             break
         if all(abs(j - a) + abs(i - b) > 6 for a, b in vistas):
             vistas.append((j, i))
-            polidas.append(polir(todas[j, i] + inicio))
+    polidas = polir([todas[j, i] + inicio for j, i in vistas]) if vistas else []
     nota = lambda p: p[1] + estilingue.POR_ANO * (p[0][-1] - p[0][0]) / (365.25 * DIA)
     barata = min((p for p in polidas if p), key=nota, default=None)
     if barata is None:
@@ -369,18 +369,17 @@ def _opcoes_estilingue(caminho, pontas, inicio, janela, limite):
         boa = barata if barata[1] <= teto else None
         # na grade os custos saem um pouco altos: 1,5x deixa passar quem vai melhorar
         linhas = np.flatnonzero(dv.min(axis=1) <= 1.5 * teto)
-        for j in linhas[:12]:
-            rota = todas[j, int(np.argmin(dv[j]))] + inicio
-            nova = polir(rota, duracao=viagens[j])
-            if nova and nova[1] <= teto:
-                boa = nova
-                break
+        linhas = linhas[:12]
+        if len(linhas):
+            novas = polir([todas[j, int(np.argmin(dv[j]))] + inicio for j in linhas],
+                          duracao=viagens[linhas])
+            boa = next((n for n in novas if n and n[1] <= teto), boa)
         if boa is None:
             return None
         corte = 0.03                                    # vai encurtando enquanto couber
         for _ in range(20):
             dura = (boa[0][-1] - boa[0][0]) * (1 - corte)
-            nova = polir(boa[0][0] + (boa[0] - boa[0][0]) * (1 - corte), duracao=dura)
+            nova, = polir([boa[0][0] + (boa[0] - boa[0][0]) * (1 - corte)], duracao=[dura])
             if nova and nova[1] <= teto:
                 boa, corte = nova, min(1.5 * corte, 0.1)
             else:
@@ -391,7 +390,7 @@ def _opcoes_estilingue(caminho, pontas, inicio, janela, limite):
 
     meio = curta(FOLGA * barata[1])
     # encurtar as vezes cai em um vale mais fundo: confere se ele sai mais barato
-    outra = meio and polir(meio[0])
+    outra = meio and polir([meio[0]])[0]
     if outra and nota(outra) < nota(barata):
         barata = outra
     return {CRITERIOS[0]: barata, CRITERIOS[1]: meio, CRITERIOS[2]: curta(limite)}
@@ -425,8 +424,8 @@ def _escolher(caminho, inicio, janela, pontas, limite, criterio, ponto):
             datas = todas[j, i] + inicio
             # estica a rota da casa para a saida e a duracao pedidas
             datas = (datas - datas[0]) / (datas[-1] - datas[0]) * ponto[1] + inicio + ponto[0]
-            escolhida = _polir(caminho, pontas, inicio, janela, datas,
-                               presas=(0, len(caminho) - 1))
+            escolhida, = _polir(caminho, pontas, inicio, janela, [datas],
+                                presas=(0, len(caminho) - 1))
     else:
         escolhida = achadas[criterio] or achadas[CRITERIOS[0]]
     resumir = lambda r: r and (float(r[0][0] - inicio), float(r[0][-1] - r[0][0]), r[1])
@@ -587,7 +586,8 @@ def planejar(destino, por, inicio, anos, partida_km, inclinacao, baixo, alto, ca
 
     # ---- o que dizer ----
     dia = lambda s: planetas.data_de(s).strftime("%d/%m/%Y")
-    linhas = [f"{nome}: {x[2]:.0f} m/s, sai em {dia(t0 + x[0])}, viagem de {tempo(x[1])}" if x
+    linhas = [f"{nome}: {x[2]:.0f} m/s, sai em {dia(t0 + x[0])}, viagem de {tempo(x[1])}"
+              + (" (não cabe nesta nave)" if x[2] > teto else "") if x
               else f"{nome}: nenhuma rota cabe em {max(teto, 0):.0f} m/s"
               for nome, x in rotas_boas.items()]
     for p in passagens:

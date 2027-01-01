@@ -14,6 +14,7 @@ import parameters
 import physics                                          # a fisica do voo
 import analise                                          # balanco e verificacoes
 import diario                                           # o que aconteceu no voo
+from foguetes import FOGUETES, nome_de
 import guiagem                                          # ajuste da trajetoria
 from physics import G0, T_VERTICAL, T_MANOBRA
 
@@ -51,13 +52,7 @@ MISTURA = {"rg1_lox": 2.5, "rp1_lox": 2.5, "kero_lox": 2.5, "lh2_lox": 6.0,
            "udmh_nto": 2.6, "e90_lox": 1.6, "pbn9_nto": 3.0}
 
 # Soyuz-2.1a: massas em t POR UNIDADE; a massa seca inclui fluidos auxiliares
-SOYUZ = dict(
-    b_motor="rd107a", b_qtd="4", b_diam="2.68", b_alt="", b_cap="", b_un="kL",
-    b_prop="39.16", b_seca="5.253",
-    n_motor="rd108a", n_qtd="1", n_diam="2.95", n_alt="", n_cap="", n_un="kL",
-    n_prop="90.1", n_seca="9.665",
-    s_motor="rd0110", s_qtd="1", s_diam="2.66", s_alt="", s_cap="", s_un="kL",
-    s_prop="25.4", s_seca="2.355")
+SOYUZ = {k: v for k, v in FOGUETES["Soyuz-2.1a"][0].items() if k[:2] in ("b_", "n_", "s_")}
 
 # menor potencia de cada motor. So entra quem tem fonte; os outros nao reduzem.
 POTENCIA_MINIMA = {
@@ -274,7 +269,7 @@ def montar_foguete(campos, carga, perigeu=200.0, apogeu=200.0):
                       perigeu=perigeu, apogeu=apogeu, t_separacao=t_sep,
                       duracao_max=float(max(600, math.ceil(fim + 60))),
                       angulo_manobra=angulo, guia_a=guia_a, guia_b=guia_b)
-    NOME = "Soyuz-2.1a" if soyuz else "Foguete personalizado"
+    NOME = nome_de(campos) or "Foguete personalizado"
     return avisos
 
 

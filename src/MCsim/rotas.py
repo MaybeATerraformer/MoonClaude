@@ -102,22 +102,55 @@ def orbita_de(perigeu, apogeu, inclinacao, arg_perigeu, posicao, mu=MU, raio=RAI
 
 def _stumpff(z):
     """C(z) e S(z): juntam elipse (z > 0), parabola (0) e hiperbole (z < 0)."""
+    z = np.asarray(z, float)
     s = np.sqrt(np.abs(z))
-    perto = np.abs(z) < 1e-3                            # perto de 0: serie de Taylor
+    perto, hiperbole = s < 0.03, z < 0                  # perto de 0: serie de Taylor
     s = np.where(perto, 1.0, s)
     # 1 - cos s = 2 sen^2(s/2): perto de uma volta completa, 1 - cos s daria zero
-    C = np.where(z > 0, 2 * (np.sin(s / 2) / s) ** 2, (np.cosh(s) - 1) / s**2)
-    S = np.where(z > 0, (s - np.sin(s)) / s**3, (np.sinh(s) - s) / s**3)
-    return (np.where(perto, 1 / 2 - z / 24 + z * z / 720, C),
-            np.where(perto, 1 / 6 - z / 120 + z * z / 5040, S))
+    C, S = 2 * (np.sin(s / 2) / s) ** 2, (s - np.sin(s)) / s**3
+    if hiperbole.any():
+        C = np.where(hiperbole, (np.cosh(s) - 1) / s**2, C)
+        S = np.where(hiperbole, (np.sinh(s) - s) / s**3, S)
+    if perto.any():
+        C = np.where(perto, 1 / 2 - z / 24 + z * z / 720, C)
+        S = np.where(perto, 1 / 6 - z / 120 + z * z / 5040, S)
+    return C, S
+
+
+def _raiz(f, a, b, fa, fb, serve):
+    """Onde f vale zero, entre a e b (um intervalo por casa; so importam as de "serve").
+
+    Chandrupatla (1997): usa a parabola deitada pelos tres ultimos pontos quando ela e
+    confiavel, e a metade do intervalo quando nao e.
+    """
+    c, fc, passo = a, fa, np.full(np.shape(a), 0.5)
+    for _ in range(60):
+        x = a + passo * (b - a)
+        fx = f(x)
+        mesmo = np.sign(fx) == np.sign(fa)
+        c, fc = np.where(mesmo, a, b), np.where(mesmo, fa, fb)
+        b, fb = np.where(mesmo, b, a), np.where(mesmo, fb, fa)
+        a, fa = x, fx                                   # a e sempre o ponto mais novo
+        largura = np.abs(b - a)
+        folga = 1e-14 * (1 + np.abs(a)) / largura
+        if np.all(~serve | (fa == 0) | (folga > 0.5)):
+            break
+        xi, fi = (a - b) / (c - b), (fa - fb) / (fc - fb)
+        boa = (fi**2 < xi) & ((1 - fi) ** 2 < 1 - xi)
+        curva = (fa / (fb - fa) * fc / (fb - fc)
+                 + (c - a) / (b - a) * fa / (fc - fa) * fb / (fc - fb))
+        passo = np.where(boa & np.isfinite(curva), curva, 0.5)
+        passo = np.clip(passo, np.minimum(folga, 0.5), np.maximum(1 - folga, 0.5))
+    return np.where(np.abs(fb) < np.abs(fa), b, a)
 
 
 def lambert(r1, r2, tempo, normal, mu=MU):
     """Velocidades na saida e na chegada para ir de r1 a r2 em "tempo" segundos.
 
     Viaja no sentido da orbita de vetor "normal", com menos de uma volta.
-    Metodo das variaveis universais (Curtis, "Orbital Mechanics", cap. 5), com
-    bissecao no lugar de Newton: mais lenta, mas nunca se perde.
+    Metodo das variaveis universais (Curtis, "Orbital Mechanics", cap. 5). No lugar
+    de Newton, o metodo de Chandrupatla: a raiz fica sempre cercada, como na bissecao,
+    mas a cerca fecha com uma curva que passa pelos tres ultimos pontos.
     Onde nao ha solucao, devolve nan.
     """
     d1, d2 = tamanho(r1), tamanho(r2)
@@ -136,12 +169,10 @@ def lambert(r1, r2, tempo, normal, mu=MU):
 
         baixo = np.full(np.shape(seno), -60.0)
         alto = np.full(np.shape(seno), 4 * np.pi**2 * (1 - 1e-9))
-        serve = (voo(baixo)[1] < tempo) & (voo(alto)[1] > tempo)
-        for _ in range(55):                             # o tempo cresce com z
-            z = (baixo + alto) / 2
-            curto = voo(z)[1] < tempo
-            baixo, alto = np.where(curto, z, baixo), np.where(curto, alto, z)
-        y = voo((baixo + alto) / 2)[0]
+        erro = lambda z: np.arctan(np.log(voo(z)[1] / tempo))     # o tempo cresce com z
+        f_baixo, f_alto = erro(baixo), erro(alto)
+        serve = (f_baixo < 0) & (f_alto > 0)
+        y = voo(_raiz(erro, baixo, alto, f_baixo, f_alto, serve))[0]
         f, g, gp = 1 - y / d1, A * np.sqrt(y / mu), 1 - y / d2
         serve &= np.abs(seno) > 1e-6          # 0 ou 180 graus: plano indefinido
         g = np.where(serve, g, np.nan)[..., None]

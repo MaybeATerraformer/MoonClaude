@@ -1,0 +1,21 @@
+# Roda os testes de testes/ a cada envio para o GitHub.
+name: Testes
+on: [push, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  voos:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install numpy scipy matplotlib PyQt6
+      - name: Compilar o C++
+        working-directory: src/CppPhysics
+        run: |
+          g++ -std=c++17 -O2 -shared -fPIC physics.cpp -o libphysics.so
+          g++ -std=c++17 -O2 -shared -fPIC orbital.cpp -o liborbital.so
+      - run: python -m unittest discover testes -v

@@ -163,21 +163,27 @@ def buscar(caminho, inicio, janela, queimas_das_pontas, colunas=150, linhas=90):
     return esperas, viagens, mapa, rota
 
 
-def polir(caminho, datas, queimas_das_pontas, presas=(), limites=(-np.inf, np.inf), passo=10.0,
-          duracao=None):
-    """Mexe nas datas ate gastar o minimo. presas: indices que nao podem mudar.
+def polir(caminho, rotas_, queimas_das_pontas, presas=(), limites=(-np.inf, np.inf),
+          passo=10.0, duracao=None):
+    """Mexe nas datas de cada rota ate gastar o minimo.
+
+    rotas_: uma linha de datas por rota; todas sao melhoradas juntas, mas uma nao
+    interfere na outra. presas: indices que nao podem mudar. duracao (s, uma por
+    rota): fixa a viagem inteira.
 
     Sorteia 90 rotas em volta da atual, fica com as 9 melhores e sorteia de novo na
     regiao delas: a nuvem encolhe e anda ate o fundo do vale ("entropia cruzada").
-    passo: tamanho da primeira nuvem, em dias. duracao (s): fixa a viagem inteira.
-    Devolve (datas, delta-v, giro que faltou).
+    passo: tamanho da primeira nuvem, em dias.
+    Devolve (datas, delta-v, giro que faltou), com uma linha por rota.
     """
     sorteio = np.random.default_rng(1)          # sempre os mesmos: o resultado se repete
-    melhor = np.array(datas, float)
+    melhor = np.array(rotas_, float)
+    quantas, planetas_ = melhor.shape
     if duracao is not None:                     # a chegada passa a seguir a saida
-        presas = (*presas, len(melhor) - 1)
-        melhor[-1] = melhor[0] + duracao
-    livres = [i for i in range(len(melhor)) if i not in presas]
+        duracao = np.asarray(duracao, float)
+        presas = (*presas, planetas_ - 1)
+        melhor[:, -1] = melhor[:, 0] + duracao
+    livres = [i for i in range(planetas_) if i not in presas]
 
     def nota(d):
         total, falta = custo(caminho, d, queimas_das_pontas)
@@ -186,27 +192,34 @@ def polir(caminho, datas, queimas_das_pontas, presas=(), limites=(-np.inf, np.in
         return np.where(fora | ~np.isfinite(total), np.inf, total + 20 * falta + demora)
 
     if livres:
-        vale = nota(melhor[None])[0]
-        centro, nuvem = melhor[livres].copy(), np.eye(len(livres)) * passo * DIA
+        vale = nota(melhor)
+        centro = melhor[:, livres].copy()
+        nuvem = np.repeat(np.eye(len(livres))[None] * passo * DIA, quantas, axis=0)
+        andando = np.arange(quantas)            # as rotas que ainda estao melhorando
         for _ in range(45):
-            d = np.repeat(melhor[None], 90, axis=0)
-            d[:, livres] = centro + sorteio.standard_normal((90, len(livres))) @ nuvem.T
+            pontos = sorteio.standard_normal((90, len(livres)))
+            d = np.repeat(melhor[andando, None], 90, axis=1)
+            d[:, :, livres] = centro[andando, None] + pontos @ nuvem[andando].swapaxes(1, 2)
             if duracao is not None:
-                d[:, -1] = d[:, 0] + duracao
-            notas = nota(d)
-            quais = np.argsort(notas)[:9]
-            if not np.isfinite(notas[quais[-1]]):
-                nuvem = nuvem * 0.7
-                continue
-            if notas[quais[0]] < vale:
-                vale, melhor = notas[quais[0]], d[quais[0]]
-            elite = d[quais][:, livres]
-            centro = elite.mean(0)
-            desvio = elite - centro
-            # a raiz da covariancia da elite e a proxima nuvem (com folga de 30%)
-            cov = desvio.T @ desvio / 9 + np.eye(len(livres))
-            nuvem = np.linalg.cholesky(cov) * 1.3
-            if np.sqrt(np.trace(cov)) < 30:             # s
+                d[:, :, -1] = d[:, :, 0] + duracao[andando, None]
+            notas = nota(d.reshape(-1, planetas_)).reshape(-1, 90)
+            parou = []
+            for k, datas, n in zip(andando, d, notas):
+                quais = np.argsort(n)[:9]
+                if not np.isfinite(n[quais[-1]]):
+                    nuvem[k] *= 0.7
+                    continue
+                if n[quais[0]] < vale[k]:
+                    vale[k], melhor[k] = n[quais[0]], datas[quais[0]]
+                elite = datas[quais][:, livres]
+                centro[k] = elite.mean(0)
+                desvio = elite - centro[k]
+                # a raiz da covariancia da elite e a proxima nuvem (com folga de 30%)
+                cov = desvio.T @ desvio / 9 + np.eye(len(livres))
+                nuvem[k] = np.linalg.cholesky(cov) * 1.3
+                if np.sqrt(np.trace(cov)) < 300:        # 5 min: o vale e bem mais largo
+                    parou.append(k)
+            andando = np.setdiff1d(andando, parou)
+            if not len(andando):
                 break
-    total, falta = custo(caminho, melhor, queimas_das_pontas)
-    return melhor, float(total[0]), float(falta[0])
+    return melhor, *custo(caminho, melhor, queimas_das_pontas)

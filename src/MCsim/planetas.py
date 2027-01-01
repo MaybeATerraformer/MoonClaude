@@ -86,7 +86,7 @@ def posicao(nome, t):
     i, no, w = np.radians(i), np.radians(no), np.radians(longo - no)
     M = np.radians((L - longo + 180) % 360 - 180)
     E = M + e * np.sin(M)
-    for _ in range(8):                          # Newton: M = E - e sen E
+    for _ in range(5):                          # Newton: M = E - e sen E
         E = E - (E - e * np.sin(E) - M) / (1 - e * np.cos(E))
     x, y = a * (np.cos(E) - e), a * np.sqrt(1 - e * e) * np.sin(E)
     # do plano da orbita para os eixos da ecliptica

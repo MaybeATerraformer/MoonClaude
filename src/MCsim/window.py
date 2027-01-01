@@ -35,6 +35,7 @@ from matplotlib.figure import Figure
 
 import diario
 import physics
+from foguetes import FOGUETES
 from physics import MU, OMEGA_LOCAL, RAIO
 
 sim = None          # o módulo simulator; quem preenche é o abrir(), lá no fim
@@ -458,7 +459,10 @@ class Janela(QMainWindow):
         menu.addAction("Verificação do voo", self.janela_verificacao)
         menu.addAction("Sobre o modelo", self.janela_sobre)
         menu.addSeparator()
-        self.acao_restaurar = menu.addAction("Restaurar Soyuz", self.restaurar)
+        prontos = menu.addMenu("Foguetes prontos")
+        for nome in FOGUETES:
+            prontos.addAction(nome, lambda _=False, n=nome: self.foguete_pronto(n))
+        self.acao_prontos = prontos.menuAction()
         pontos.setMenu(menu)
         linha.addWidget(pontos)
 
@@ -778,14 +782,14 @@ class Janela(QMainWindow):
         self.aviso.setText(texto)
         pintar(self.aviso, cor)
 
-    def restaurar(self):
-        self.trocar_extras([])
-        for chave, valor in sim.SOYUZ.items():
+    def foguete_pronto(self, nome):
+        """Preenche a tela de Lançamento com um dos foguetes de foguetes.py."""
+        campos, extras, nota = FOGUETES[nome]
+        self.perfis.button(0).click()
+        for chave, valor in campos.items():
             self.definir(chave, valor)
-        for chave, valor in (("perigeu", "200"), ("apogeu", "200"), ("carga", "7200"),
-                             ("tripulado", "0"), ("limite_g", "8"), ("maxq", "0"),
-                             ("maxq_kpa", ""), ("maxq_pot", "72"), ("limite_t", "")):
-            self.definir(chave, valor)
+        self.trocar_extras(extras)
+        self.avisar(f"{nota} Clique em Simular.")
 
     # ------------------------------------------------------------------ simular
     def confirmar(self):
@@ -816,7 +820,7 @@ class Janela(QMainWindow):
         self.parar()
         self.calculando = True
         self.botao_simular.setEnabled(False)
-        self.acao_restaurar.setEnabled(False)
+        self.acao_prontos.setEnabled(False)
         self.acao_abrir.setEnabled(False)
         self.avisar("Calculando a trajetória...")
         self.progresso.show()
@@ -840,7 +844,7 @@ class Janela(QMainWindow):
             self.calculando = False
             self.progresso.hide()
             self.botao_simular.setEnabled(True)
-            self.acao_restaurar.setEnabled(True)
+            self.acao_prontos.setEnabled(True)
             self.acao_abrir.setEnabled(True)
             if "resultado" in caixa:
                 self.mostrar(*caixa["resultado"])

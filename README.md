@@ -36,3 +36,9 @@ Its main modules include:
 - [ ] Establish Python/C++ interoperability
 
 </details>
+
+## Testes
+Refazem voos conhecidos (Soyuz e outros foguetes, L1, L2, Marte e a Voyager 2) e avisam se algum número mudou. Rodam sozinhos no GitHub a cada envio; no seu computador, na pasta do projeto:
+```
+python -m unittest discover testes -v
+```
