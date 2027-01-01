@@ -34,6 +34,23 @@ def queima(v_antes, v_depois, angulo):
                          - 2 * v_antes * v_depois * math.cos(angulo), 0.0))
 
 
+def menor_fracao(f):
+    """Acha o x entre 0 e 1 onde f(x) e minimo (busca ternaria).
+
+    Divide o intervalo em tres e joga fora o pedaco pior. Serve porque a curva do
+    custo desce e depois sobe (um vale so). Primeiro localiza o vale numa malha.
+    """
+    k = min(range(51), key=lambda i: f(i / 50))
+    a, b = max(k - 1, 0) / 50, min(k + 1, 50) / 50
+    for _ in range(60):
+        m1, m2 = a + (b - a) / 3, b - (b - a) / 3
+        if f(m1) < f(m2):
+            b = m2
+        else:
+            a = m1
+    return (a + b) / 2
+
+
 def capacidade(estagios, props, k, carga, isp_de=G0):
     """delta-v que ainda resta do estagio k para cima, queimando um de cada vez."""
     total = 0.0
@@ -110,12 +127,19 @@ def planejar(alt1, inc1, alt2, inc2, estagios, carga, escolha=(), n=300):
     sobe = r2 >= r1
     mesma_altura = abs(r2 - r1) < 1
 
-    # o plano gira na queima mais distante da Terra, onde o foguete esta lento
+    # O giro do plano e dividido entre as duas queimas. Quase tudo fica na mais
+    # distante da Terra (foguete lento), mas uma pontinha na outra sai quase de
+    # graca, porque la o foguete ja esta acelerando (ou freando) bastante.
     if mesma_altura:
+        parte1 = 1.0
         dvs = [queima(v_circular(r1), v_circular(r1), giro)]
     else:
-        dvs = [queima(v_circular(r1), vis_viva(r1, a), 0 if sobe else giro),
-               queima(vis_viva(r2, a), v_circular(r2), giro if sobe else 0)]
+        def custo(f):                           # f = fracao do giro na 1a queima
+            return [queima(v_circular(r1), vis_viva(r1, a), f * giro),
+                    queima(vis_viva(r2, a), v_circular(r2), (1 - f) * giro)]
+        parte1 = menor_fracao(lambda f: sum(custo(f))) if giro else 0.0
+        dvs = custo(parte1)
+    inc_meio = inc1 + parte1 * (inc2 - inc1)    # inclinacao depois da 1a queima
 
     total = sum(dvs)
     detalhes, estados = gastar(dvs, estagios, carga, escolha)
@@ -134,8 +158,8 @@ def planejar(alt1, inc1, alt2, inc2, estagios, carga, escolha=(), n=300):
         d["dv"].append(estados[feitas]["dv"])
         d["estagio"].append(estados[feitas]["k"])
         d["gasto"].append(gasto)
-        girou = feitas == len(dvs) if (mesma_altura or sobe) else feitas >= 1
-        d["inc"].append(inc2 if girou else inc1)
+        d["inc"].append(inc1 if feitas == 0 else
+                        inc2 if feitas == len(dvs) else inc_meio)
         d["px"].append(r * math.cos(angulo))
         d["py"].append(r * math.sin(angulo))
 
@@ -169,7 +193,7 @@ def planejar(alt1, inc1, alt2, inc2, estagios, carga, escolha=(), n=300):
     circular(t, angulo, r2)
 
     sobra = -falta if falta > 1e-6 else estados[-1]["dv"]
-    return dict(dvs=dvs, total=total, sobra=sobra, detalhes=detalhes,
+    return dict(dvs=dvs, total=total, sobra=sobra, detalhes=detalhes, inc_meio=inc_meio,
                 queimas=queimas, series=d, r1=r1, r2=r2,
                 transferencia=0.0 if mesma_altura else math.pi * math.sqrt(a**3 / MU),
                 periodo_inicial=2 * math.pi * math.sqrt(r1**3 / MU))

@@ -1009,7 +1009,7 @@ class Janela(QMainWindow):
         self.janela_texto("sobre o modelo", "\n".join((
             f"Motor de cálculo: {sim.MOTOR_DE_CALCULO}",
             "",
-            "Modelo 2D, Terra esférica, atmosfera padrão até 84,8 km.",
+            "Modelo 2D, Terra esférica, atmosfera padrão até 84,8 km e ar rarefeito acima.",
             "Simplificações: Cd constante (0,5), sem coifa nem torre",
             "de escape, sem vento.",
             "Da rotação da Terra entra a parte alinhada com a órbita de 51,6 graus.",

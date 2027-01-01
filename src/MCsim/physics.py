@@ -49,6 +49,20 @@ CAMADAS = [(0, 288.15, -0.0065, 101325), (11000, 216.65, 0.0, 22632.1),
            (47000, 270.65, 0.0, 110.906), (51000, 270.65, -0.0028, 66.9389),
            (71000, 214.65, -0.002, 3.95642)]
 R_AR = 287.053                     # constante dos gases para o ar seco (J/(kg.K))
+TOPO_PADRAO = 84852                # m: até aqui vale a atmosfera padrão de cima
+
+# Acima da atmosfera padrão: densidade exponencial por faixas (Vallado,
+# "Fundamentals of Astrodynamics", tabela 8-4). Uma linha por faixa:
+# (altitude da base m, densidade na base kg/m^3, altura de escala m)
+# Serve para o arrasto (e o decaimento de órbitas baixas); a pressão é ~0.
+ALTA = [(90e3, 3.396e-6, 5382), (100e3, 5.297e-7, 5877), (110e3, 9.661e-8, 7263),
+        (120e3, 2.438e-8, 9473), (130e3, 8.484e-9, 12636), (140e3, 3.845e-9, 16149),
+        (150e3, 2.070e-9, 22523), (180e3, 5.464e-10, 29740), (200e3, 2.789e-10, 37105),
+        (250e3, 7.248e-11, 45546), (300e3, 2.418e-11, 53628), (350e3, 9.518e-12, 53298),
+        (400e3, 3.725e-12, 58515), (450e3, 1.585e-12, 60828), (500e3, 6.967e-13, 63822),
+        (600e3, 1.454e-13, 71835), (700e3, 3.614e-14, 88667), (800e3, 1.170e-14, 124640),
+        (900e3, 5.245e-15, 181050), (1000e3, 3.019e-15, 268000)]
+RHO_TOPO = 6.957876e-6             # kg/m^3 da atmosfera padrão em TOPO_PADRAO
 
 
 # =============================================================================
@@ -101,8 +115,8 @@ class Voo:
 # =============================================================================
 def atmosfera(h):
     """Devolve (pressão em Pa, densidade em kg/m^3) na altitude h (m)."""
-    if h > 84852:                      # acima disso o modelo trata como vácuo
-        return 0.0, 0.0
+    if h > TOPO_PADRAO:                # ar rarefeito: só a densidade importa
+        return 0.0, densidade_alta(h)
     h = max(h, 0.0)
 
     # procura de cima para baixo a primeira camada cuja base está abaixo de h
@@ -116,6 +130,20 @@ def atmosfera(h):
     else:                              # camada com gradiente: lei de potência
         p = p_base * (t / t_base) ** (-G0 / (grad * R_AR))
     return p, p / (R_AR * t)           # densidade pela lei dos gases: rho = p/(R*T)
+
+
+def densidade_alta(h):
+    """Densidade (kg/m^3) acima de TOPO_PADRAO, até além de 1000 km."""
+    base, rho0, escala = ALTA[0]
+    if h < base:
+        # entre 84,852 e 90 km: liga as duas tabelas sem degrau
+        # (interpolação em escala logarítmica)
+        f = (h - TOPO_PADRAO) / (base - TOPO_PADRAO)
+        return RHO_TOPO * (rho0 / RHO_TOPO) ** f
+    for base, rho0, escala in reversed(ALTA):
+        if h >= base:
+            break
+    return rho0 * math.exp(-(h - base) / escala)
 
 
 # =============================================================================
@@ -151,18 +179,24 @@ def motores(voo, fase, h, u=1.0):
     return empuxo, consumo
 
 
-def inclinacao_nariz(voo, t, estado):
-    """Ângulo do empuxo acima do horizonte local (rad). É a "guiagem"."""
-    r, _, vr, vt, _ = estado
+def inclinacao_nariz(voo, t, estado, ramo=None):
+    """Ângulo do empuxo acima do horizonte local (rad). É a "guiagem".
 
-    if t < T_VERTICAL:                              # 1) sobe reto
+    ramo = instante que decide QUAL trecho da guiagem vale (padrão: o próprio t).
+    A simulação passa o começo do sub-passo: assim um passo que termina
+    exatamente numa troca de trecho não mistura os dois trechos nas contas.
+    """
+    r, _, vr, vt, _ = estado
+    ramo = t if ramo is None else ramo
+
+    if ramo < T_VERTICAL:                           # 1) sobe reto
         return math.pi / 2                          #    (90 graus)
 
-    if t < T_VERTICAL + T_MANOBRA:                  # 2) inclina aos poucos
+    if ramo < T_VERTICAL + T_MANOBRA:               # 2) inclina aos poucos
         fracao = (t - T_VERTICAL) / T_MANOBRA       #    vai de 0 até 1
         return math.radians(90 - voo.angulo_manobra * fracao)
 
-    if t < voo.t_separacao:                         # 3) curva gravitacional:
+    if ramo < voo.t_separacao:                      # 3) curva gravitacional:
         # o nariz segue o vento (velocidade em relação ao ar), então quem
         # vai deitando a trajetória é a própria gravidade
         return math.atan2(vr, vt - OMEGA_LOCAL * r)
@@ -231,7 +265,7 @@ def potencia(voo, fase, t, estado):
 # =============================================================================
 # 5. Equações do movimento e integrador
 # =============================================================================
-def derivadas(voo, t, estado, fase, u=1.0):
+def derivadas(voo, t, estado, fase, u=1.0, ramo=None):
     """Quanto cada item do estado muda por segundo (mesma ordem do estado).
 
     É a 2a lei de Newton escrita em coordenadas polares.
@@ -239,7 +273,7 @@ def derivadas(voo, t, estado, fase, u=1.0):
     r, _, vr, vt, m = estado
     empuxo, consumo = motores(voo, fase, r - RAIO, u)
     arr_r, arr_t, _ = arrasto(voo, estado)
-    ang = inclinacao_nariz(voo, t, estado)
+    ang = inclinacao_nariz(voo, t, estado, ramo)
     return (
         vr,                                              # dr/dt
         vt / r,                                          # dtheta/dt
@@ -347,60 +381,98 @@ def simular(voo, duracao=None, dt=0.05):
     # t - atraso = tempo equivalente a 100% de potência
     atraso_b = atraso_n = atraso_s = 0.0
 
+    # tempo equivalente a 100% que falta para o próximo evento "de relógio", e a
+    # rapidez com que ele passa (1 = potência cheia). O evento de velocidade
+    # (corte final) é tratado à parte.
+    def relogio(fase, agora, u):
+        if fase == 1:
+            return voo.t_separacao - (agora - atraso_b), max(u, booster.minimo)
+        if fase == 2:
+            return fim_nucleo - (agora - atraso_n), max(u, nucleo.minimo)
+        if fase == 3:
+            return fim_superior - (agora - atraso_n - atraso_s), max(u, superior.minimo)
+        return math.inf, 1.0
+
+    def evento(nome, agora, y, proxima, solta):
+        """Registra antes e depois, descarta a massa e troca de fase."""
+        nonlocal fase
+        registrar(voo, dados, agora, y, fase)     # último instante ANTES
+        y[4] -= solta
+        fase, marcos[nome] = proxima, agora
+        registrar(voo, dados, agora, y, fase)     # primeiro instante DEPOIS
+
+    def corte_final(agora, y):
+        nonlocal orbita, corte, sobra
+        orbita, corte = orbita_atual(y), list(y)      # list() faz uma cópia
+        sobra = y[4] - voo.carga - superior.estrutura
+        if fase == 2:                       # cortou ainda com o núcleo preso
+            sobra -= nucleo.estrutura
+        evento("Corte final", agora, y, 4, 0.0)
+
+    sobra = None
     passos = round(duracao / dt)
     for i in range(passos + 1):
         t = i * dt      # multiplicar não acumula erro, ao contrário de t += dt
+        registrar(voo, dados, t, y, fase)         # anota o instante atual
+        if i == passos:
+            break
 
-        # --- 1) aconteceu algum evento? ---
-        proxima = fase
-        if fase == 1 and t - atraso_b >= voo.t_separacao - 1e-9:
-            proxima, nome = 2, "Separacao"
-            # solta os boosters: estrutura + o propelente que ainda sobrou neles
-            solta = booster.cheio - booster.consumo * min(
-                t - atraso_b, booster.propelente / booster.consumo)
-        elif fase == 2 and t - atraso_n >= fim_nucleo:
-            proxima, nome = 3, "Corte do nucleo"
-            solta = nucleo.estrutura
-        elif ((fase in (2, 3) and y[3] >= v_alvo - 1e-6)
-              or (fase == 3 and t - atraso_n - atraso_s >= fim_superior)):
-            # chegou na velocidade pedida (no núcleo ou no superior), ou acabou
-            # o propelente
-            proxima, nome, solta = 4, "Corte final", 0.0
-            orbita, corte = orbita_atual(y), list(y)    # list() faz uma cópia
-            sobra = y[4] - voo.carga - superior.estrutura
-            if fase == 2:                   # cortou ainda com o núcleo preso
-                sobra -= nucleo.estrutura
+        # --- avança de t até t + dt, parando EXATAMENTE em cada evento ---
+        agora, resta = t, dt
+        while resta > 1e-12:
+            if fase in (2, 3) and y[3] >= v_alvo - 1e-6:
+                corte_final(agora, y)             # já chegou na velocidade
+                continue
+            u = potencia(voo, fase, agora, y)     # fica constante no sub-passo
+            falta, ritmo = relogio(fase, agora, u)
+            # o sub-passo também para nas trocas de trecho da guiagem
+            trocas = [tg - agora for tg in (T_VERTICAL, T_VERTICAL + T_MANOBRA,
+                                            voo.t_separacao) if tg - agora > 1e-12]
+            limite = min([resta] + trocas)
+            h = min(limite, max(falta, 0.0) / ritmo)
+            bateu_relogio = falta / ritmo <= limite   # o evento cai neste sub-passo
+            fase_passo, ramo = fase, agora
 
-        if proxima != fase:
-            registrar(voo, dados, t, y, fase)     # último instante ANTES
-            y[4] -= solta                         # descarta a massa
-            fase, marcos[nome] = proxima, t
+            def passo(hh):
+                return rk4(lambda tt, yy: derivadas(voo, tt, yy, fase_passo, u, ramo),
+                           agora, y, hh)
+            novo = passo(h) if h > 0 else list(y)
 
-        # --- 2) anota o instante atual ---
-        registrar(voo, dados, t, y, fase)
+            cruzou = fase in (2, 3) and y[3] < v_alvo <= novo[3]
+            if cruzou:
+                # a velocidade alvo foi cruzada DENTRO do sub-passo: acha o
+                # instante exato pelo método de Newton (3 voltas bastam)
+                h = h * (v_alvo - y[3]) / (novo[3] - y[3])    # chute linear
+                for _ in range(3):
+                    novo = passo(h)
+                    acel = derivadas(voo, agora + h, novo, fase, u, ramo)[3]
+                    h -= (novo[3] - v_alvo) / acel
+                novo = passo(h)
 
-        # --- 3) avança um passo ---
-        if i < passos:
-            antes = y
-            # "lambda" = função rapidinha, para o rk4 receber só (t, estado)
-            u = potencia(voo, fase, t, y)         # fica constante durante o passo
-            y = rk4(lambda tt, yy: derivadas(voo, tt, yy, fase, u), t, y, dt)
+            # quanto tempo de queima cada estágio "economizou" por voar reduzido
             if fase == 1:
-                atraso_b += (1 - max(u, booster.minimo)) * dt
+                atraso_b += (1 - max(u, booster.minimo)) * h
             if fase in (1, 2):
-                atraso_n += (1 - max(u, nucleo.minimo)) * dt
+                atraso_n += (1 - max(u, nucleo.minimo)) * h
             if fase == 3:
-                atraso_s += (1 - max(u, superior.minimo)) * dt
-            # se a velocidade alvo foi cruzada NO MEIO do passo, volta até o
-            # ponto exato (interpolação linear entre "antes" e "depois")
-            if fase in (2, 3) and antes[3] < v_alvo < y[3]:
-                f = (v_alvo - antes[3]) / (y[3] - antes[3])
-                y = [a + f * (b - a) for a, b in zip(antes, y)]
+                atraso_s += (1 - max(u, superior.minimo)) * h
+            y, agora, resta = novo, agora + h, resta - h
+
+            if cruzou:
+                corte_final(agora, y)
+            elif bateu_relogio and fase == 1:
+                # solta os boosters: estrutura + o propelente que sobrou neles
+                queimado = min(agora - atraso_b, booster.propelente / booster.consumo)
+                evento("Separacao", agora, y, 2, booster.cheio - booster.consumo * queimado)
+            elif bateu_relogio and fase == 2:
+                evento("Corte do nucleo", agora, y, 3, nucleo.estrutura)
+            elif bateu_relogio and fase == 3:     # acabou o propelente
+                corte_final(agora, y)
 
         if y[0] < RAIO - 1:
             break                                 # caiu no chão
 
     info = dict(marcos=marcos, orbita=orbita, corte=corte,
                 queima_nucleo=marcos.get("Corte final", 0) - atraso_n,
-                sobra=sobra if orbita else None)
+                sobra=sobra)
     return dados, info

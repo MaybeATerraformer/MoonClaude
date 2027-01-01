@@ -62,7 +62,7 @@ _lib.simular.restype = ct.c_int
 NOMES = ("t", "h", "v", "g", "twr", "q", "m", "x", "vr", "vt", "fase", "pot")
 
 # uma libphysics.so antiga escreveria as colunas trocadas: melhor recusar
-if (not hasattr(_lib, "versao") or _lib.versao() != 4
+if (not hasattr(_lib, "versao") or _lib.versao() != 5
         or _lib.colunas() != len(NOMES)):
     raise ImportError("libphysics.so desatualizada: compile o physics.cpp de novo")
 
