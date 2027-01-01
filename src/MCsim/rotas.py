@@ -105,7 +105,8 @@ def _stumpff(z):
     s = np.sqrt(np.abs(z))
     perto = np.abs(z) < 1e-3                            # perto de 0: serie de Taylor
     s = np.where(perto, 1.0, s)
-    C = np.where(z > 0, (1 - np.cos(s)) / s**2, (np.cosh(s) - 1) / s**2)
+    # 1 - cos s = 2 sen^2(s/2): perto de uma volta completa, 1 - cos s daria zero
+    C = np.where(z > 0, 2 * (np.sin(s / 2) / s) ** 2, (np.cosh(s) - 1) / s**2)
     S = np.where(z > 0, (s - np.sin(s)) / s**3, (np.sinh(s) - s) / s**3)
     return (np.where(perto, 1 / 2 - z / 24 + z * z / 720, C),
             np.where(perto, 1 / 6 - z / 120 + z * z / 5040, S))
