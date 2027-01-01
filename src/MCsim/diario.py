@@ -9,6 +9,8 @@ import json
 import math
 from bisect import bisect_right
 
+import planetas
+
 NORMAL, AVISO, ALERTA = "normal", "aviso", "alerta"
 NIVEIS = (NORMAL, AVISO, ALERTA)            # do mais calmo ao mais grave
 VERSAO = 1                                  # do arquivo de missao
@@ -104,7 +106,8 @@ def da_orbita(r, avisos=()):
     d = r["series"]
     fim = d["t"][-1]
     lua, lag = r.get("lua"), r.get("lag")
-    onde = (f"a {num(d['dist'][0])} km de {r['nome']}" if lag and not r["viagem"]
+    inter = r.get("inter")
+    onde = ("em órbita da Terra" if inter else f"a {num(d['dist'][0])} km de {r['nome']}" if lag and not r["viagem"]
             else f"a {num(d['h'][0])} km de altitude")
     lista = [(0.0, NORMAL, f"Começo do voo, {onde}, com {num(d['prop'][0], 1)} t de propelente")]
     lista += [(0.0, AVISO, a) for a in sorted(set(avisos))]
@@ -128,6 +131,9 @@ def da_orbita(r, avisos=()):
     for i, (t, dv) in enumerate(r.get("correcoes", ()), 1):
         lista.append((t, NORMAL, f"Correção {i}: {num(dv, 2)} m/s"))
 
+    for nome, t, raio in r.get("passagens", ()):
+        altura = (raio - planetas.raio_de(nome)) / 1000
+        lista.append((t, NORMAL, f"Passa a {num(altura)} km de altura sobre {nome}"))
     for antes, agora, t in zip(d["estagio"], d["estagio"][1:], d["t"][1:]):
         if agora > antes:
             lista.append((t, NORMAL, f"Passa para o {agora + 1}º estágio"))
@@ -197,6 +203,16 @@ def tabela_manual(historia):
 def tabela_orbita(r):
     d = r["series"]
     lua, rdv, lag = r.get("lua"), r.get("rdv"), r.get("lag")
+    if r.get("inter"):
+        t = {"tempo_s": d["t"],
+             "data": [planetas.data_de(r["zero"] + x).strftime("%Y-%m-%d %H:%M") for x in d["t"]],
+             "distancia_sol_milhoes_km": d["h"], "velocidade_sol_kms": d["v"],
+             "distancia_destino_milhoes_km": d["dist"],
+             "distancia_terra_milhoes_km": d["terra"], "propelente_t": d["prop"],
+             "dv_gasto_ms": d["gasto"], "dv_restante_ms": d["dv"],
+             "estagio": [k + 1 for k in d["estagio"]],
+             "posicao_x_m": d["px"], "posicao_y_m": d["py"], "posicao_z_m": d["pz"]}
+        return t
     t = {"tempo_s": d["t"], "altitude_km": d["h"],
          "velocidade_rel_ponto_ms" if lag else "velocidade_ms": d["v"],
          "propelente_t": d["prop"], "dv_gasto_ms": d["gasto"], "dv_restante_ms": d["dv"],
@@ -248,7 +264,7 @@ def abrir_missao(caminho, padrao, opcoes):
     padrao: a missao inicial do programa. Ela diz o que pode existir e preenche o
     que faltar (um arquivo de antes de um campo novo, por exemplo).
     opcoes: {"motores", "motores_orbita", "unidades", "destinos", "cenarios",
-    "max_estagios", "max_extras", "criterios"}.
+    "max_estagios", "max_extras", "criterios", "criterios_p", "planetas", "estilingues"}.
     """
     ruim = ValueError("Este arquivo não é uma missão do MOONCraude.")
     try:
@@ -303,6 +319,12 @@ def abrir_missao(caminho, padrao, opcoes):
         existe(e["motor"], opcoes["motores_orbita"], "O motor")
         existe(e["un"], opcoes["unidades"], "A unidade")
     existe(o["criterio"], opcoes["criterios"], "O critério")
+    existe(o["criterio_p"], opcoes["criterios_p"], "O critério")
+    existe(o["planeta"], opcoes["planetas"], "O planeta")
+    if len(o["estilingues"]) != 3:
+        raise ruim
+    for nome in o["estilingues"]:
+        existe(nome, opcoes["estilingues"], "O planeta")
     existe(o["destino"], opcoes["destinos"], "O destino")
     existe(m["cenario"], opcoes["cenarios"], "O cenário")
     existe(m["modo"], (0, 1, 2), "O modo")

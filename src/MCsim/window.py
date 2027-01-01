@@ -1174,14 +1174,18 @@ class Janela(QMainWindow):
     def carregar_missao(self, caminho):
         from window_manual import CENARIOS
         from rendezvous import CRITERIOS
-        from window_orbit import MAX_ESTAGIOS
+        import interplanetario
+        import planetas
+        from window_orbit import MAX_ESTAGIOS, NINGUEM
         orbita = self.tela_orbita
         try:
             m = diario.abrir_missao(caminho, self.missao_inicial, dict(
                 motores=sim.MOTORES, motores_orbita=orbita.motores, unidades=sim.UNIDADES,
                 destinos=[orbita.destino.itemText(i) for i in range(orbita.destino.count())],
                 cenarios=CENARIOS, max_estagios=MAX_ESTAGIOS,
-                max_extras=sim.MAX_EM_LINHA - 2, criterios=CRITERIOS))
+                max_extras=sim.MAX_EM_LINHA - 2, criterios=CRITERIOS,
+                criterios_p=interplanetario.CRITERIOS, planetas=interplanetario.DESTINOS,
+                estilingues=[NINGUEM, *planetas.PLANETAS]))
         except ValueError as erro:
             self.recado(str(erro), True)
             return
