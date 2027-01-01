@@ -9,6 +9,7 @@ import json
 import math
 from bisect import bisect_right
 
+import jacobi
 import planetas
 
 NORMAL, AVISO, ALERTA = "normal", "aviso", "alerta"
@@ -156,6 +157,23 @@ def da_orbita(r, avisos=()):
         lista.append((t, AVISO if longe > 1000 else NORMAL,
                       f"Maior distância de {r['nome']}: {num(longe)} km"))
 
+    if "jacobi" in d:
+        # antes da viagem a nave so espera em volta da Terra: ali nada e integrado
+        voando = [x for x in jacobi.conferir(d["jacobi"], d["gasto"])
+                  if d["gasto"][x[0]] > 0 or (lag and not r["viagem"])]
+        # as correcoes em L1/L2 quase nao mudam C: so as queimas da viagem ganham linha
+        for a, _, c, _ in voando[:2 if lua or r["viagem"] else 1]:
+            lista.append((d["t"][a], NORMAL, f"Constante de Jacobi: {num(c, 5)}"))
+        pior = max(x[3] for x in voando)
+        ruim = pior > jacobi.LIMITE
+        lista.append((fim, ALERTA if ruim else NORMAL,
+                      f"Com o motor desligado, a constante de Jacobi mudou no máximo "
+                      f"{'menos de 0,001' if pior < 1e-9 else num(pior * 1e6, 3)} partes por milhão: "
+                      + ("conta suspeita, não confie neste voo" if ruim else "conta conferida")))
+    elif lua:
+        lista.append((fim, NORMAL, "Constante de Jacobi: só existe com a \"Trajetória precisa\", "
+                                   "que tem Terra e Lua puxando juntas"))
+
     if r.get("fim"):
         lista.append((fim, ALERTA, "A nave escapou do ponto" if r["fim"] == "fugiu"
                       else f"A nave bateu na {r['fim']}"))
@@ -218,7 +236,8 @@ def tabela_orbita(r):
          "propelente_t": d["prop"], "dv_gasto_ms": d["gasto"], "dv_restante_ms": d["dv"],
          "estagio": [k + 1 for k in d["estagio"]]}
     if lag:
-        t.update(distancia_ponto_km=d["dist"], desvio_x_m=d["gx"], desvio_y_m=d["gy"])
+        t.update(distancia_ponto_km=d["dist"], desvio_x_m=d["gx"], desvio_y_m=d["gy"],
+                 jacobi=d["jacobi"])
     elif rdv:
         t.update(inclinacao_graus=d["inc"], distancia_alvo_m=d["dist"], acima_do_alvo_m=d["rx"],
                  a_frente_do_alvo_m=d["ry"], ao_lado_do_alvo_m=d["rz"],
@@ -227,6 +246,8 @@ def tabela_orbita(r):
         t.update(posicao_x_m=d["px"], posicao_y_m=d["py"])
         if lua:
             t.update(lua_x_m=d["lx"], lua_y_m=d["ly"], referencia=_referencias(r))
+            if "jacobi" in d:
+                t["jacobi"] = d["jacobi"]
         else:
             t["inclinacao_graus"] = d["inc"]
     return t

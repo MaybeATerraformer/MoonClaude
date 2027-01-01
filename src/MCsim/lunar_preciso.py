@@ -7,6 +7,7 @@ import ctypes
 import math
 import os
 
+import jacobi
 import orbital
 from orbital import G0, MU, RAIO
 import caminhos                                         # acha a PySpace em src/libs
@@ -143,7 +144,7 @@ def planejar(alt1, alt_lua, estagios, carga, escolha=()):
 
     # ---- series no tempo (mesmo formato de orbital.py) ----
     d = {k: [] for k in ("t", "h", "v", "prop", "gasto", "dv", "estagio", "inc",
-                         "px", "py", "lx", "ly", "qx", "qy")}
+                         "px", "py", "lx", "ly", "qx", "qy", "jacobi")}
     periodo = 2 * math.pi * math.sqrt(v.r1**3 / MU)
     t_ida = periodo / 4                                 # espera antes de partir
 
@@ -164,6 +165,11 @@ def planejar(alt1, alt_lua, estagios, carga, escolha=()):
         for chave, valor in (("px", x), ("py", y), ("lx", lx), ("ly", ly),
                              ("qx", rx), ("qy", ry)):
             d[chave].append(valor)
+        # os mesmos numeros nos eixos que giram com a Lua
+        c, s = math.cos(ang), math.sin(ang)
+        gx, gy = c * x + s * y, -s * x + c * y
+        d["jacobi"].append(jacobi.constante(gx, gy, c * vx + s * vy + v.w * gy,
+                                            -s * vx + c * vy - v.w * gx, v.mu_l, v.D, v.w))
 
     for i in range(100):
         f = i / 100

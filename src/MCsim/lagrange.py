@@ -14,6 +14,7 @@ Simplificacoes: Lua em circulo, sem Sol, tudo no mesmo plano, queimas instantane
 import math
 import random
 
+import jacobi
 import lunar_preciso
 import orbital
 from orbital import MU, RAIO
@@ -269,7 +270,7 @@ def planejar(nome, desvio_km, dias, manter, intervalo, erro_cm, estagios, carga,
     for dv in dvs:
         gasto.append(gasto[-1] + dv)
     d = {k: [] for k in ("t", "h", "v", "prop", "gasto", "dv", "estagio", "inc",
-                         "dist", "gx", "gy")}
+                         "dist", "gx", "gy", "jacobi")}
     salto = max(1, math.ceil(len(pontos) / MAX_PONTOS))
     for i, (t, dx, dy, dvx, dvy, n) in enumerate(pontos):
         # guarda uma a cada "salto", e sempre a ultima e a chegada em cada queima
@@ -287,6 +288,7 @@ def planejar(nome, desvio_km, dias, manter, intervalo, erro_cm, estagios, carga,
         d["inc"].append(0.0)
         d["gx"].append(dx)
         d["gy"].append(dy)
+        d["jacobi"].append(jacobi.constante(dx + p.x, dy, dvx, dvy, p.mu_l, p.D, p.w))
 
     # daqui para baixo, so a estadia no ponto conta (sem a viagem)
     inicio = extras[-1][0] if extras else 0.0
