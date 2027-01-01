@@ -45,7 +45,7 @@ def _parcelas(voo, dados, i):
     empuxo, _ = physics.motores(voo, fase, r - RAIO, u)
     vacuo, _ = physics.motores(voo, fase, 1e6, u) # bem alto = sem atmosfera
     ang = physics.inclinacao_nariz(voo, t, estado)
-    arr_r, arr_t, _ = physics.arrasto(voo, estado)
+    arr_r, arr_t, _ = physics.arrasto(voo, fase, estado)
 
     # produto escalar: quanto do empuxo aponta na direcao do movimento
     alinhado = math.sin(ang) * ur + math.cos(ang) * ut

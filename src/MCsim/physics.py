@@ -94,7 +94,7 @@ class Voo:
     nucleo: Estagio
     superior: Estagio
     booster: Estagio | None    # None = foguete sem boosters
-    area: float                # área frontal para o arrasto, m^2
+    areas: tuple               # área frontal em cada fase (1, 2, 3 e 4), m^2
     carga: float               # carga útil, kg
     perigeu: float             # órbita pedida, km de altitude
     apogeu: float              # órbita pedida, km de altitude
@@ -205,8 +205,11 @@ def inclinacao_nariz(voo, t, estado, ramo=None):
     return math.atan(voo.guia_a + voo.guia_b * (t - voo.t_separacao))
 
 
-def arrasto(voo, estado):
-    """Devolve (arrasto radial N, arrasto tangencial N, pressão dinâmica Pa)."""
+def arrasto(voo, fase, estado):
+    """Devolve (arrasto radial N, arrasto tangencial N, pressão dinâmica Pa).
+
+    A área muda com a fase: ao soltar um estágio, o foguete fica mais "fino".
+    """
     r, _, vr, vt, _ = estado
     _, rho = atmosfera(r - RAIO)
     # velocidade em relação ao AR (a atmosfera gira junto com a Terra)
@@ -214,7 +217,7 @@ def arrasto(voo, estado):
     v = math.hypot(ur, ut)                     # sqrt(ur^2 + ut^2)
     # D = 1/2 * rho * v^2 * Cd * A, apontando contra a velocidade.
     # Aqui k já carrega um "v"; multiplicar por (-ur, -ut) dá o outro e a direção.
-    k = 0.5 * rho * CD * voo.area * v
+    k = 0.5 * rho * CD * voo.areas[fase - 1] * v
     return -k * ur, -k * ut, 0.5 * rho * v * v
 
 
@@ -223,7 +226,7 @@ def potencia(voo, fase, t, estado):
     if fase == 4 or (voo.limite_g <= 0 and voo.q_reduz <= 0):
         return 1.0
     r, _, vr, vt, m = estado
-    arr_r, arr_t, q = arrasto(voo, estado)
+    arr_r, arr_t, q = arrasto(voo, fase, estado)
     u = 1.0
     if voo.q_reduz > 0:                                  # alivia no Max Q
         # entra aos poucos, entre 90% e 100% do limite. Se fosse um "liga/desliga",
@@ -272,7 +275,7 @@ def derivadas(voo, t, estado, fase, u=1.0, ramo=None):
     """
     r, _, vr, vt, m = estado
     empuxo, consumo = motores(voo, fase, r - RAIO, u)
-    arr_r, arr_t, _ = arrasto(voo, estado)
+    arr_r, arr_t, _ = arrasto(voo, fase, estado)
     ang = inclinacao_nariz(voo, t, estado, ramo)
     return (
         vr,                                              # dr/dt
@@ -329,7 +332,7 @@ def registrar(voo, dados, t, y, fase):
     r, theta, vr, vt, m = y
     u = potencia(voo, fase, t, y)
     empuxo, _ = motores(voo, fase, r - RAIO, u)
-    arr_r, arr_t, q = arrasto(voo, y)
+    arr_r, arr_t, q = arrasto(voo, fase, y)
     ang = inclinacao_nariz(voo, t, y)
     # aceleração "sentida" (a de um acelerômetro): empuxo + arrasto, SEM gravidade
     sentida = math.hypot(empuxo * math.sin(ang) + arr_r,

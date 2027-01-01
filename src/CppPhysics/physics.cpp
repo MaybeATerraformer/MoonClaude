@@ -34,7 +34,8 @@ struct Estagio {
 struct Voo {
     Estagio nucleo, superior, booster;
     int tem_booster;     // 1 = sim, 0 = não (C++ não tem "None")
-    double area, carga, perigeu, apogeu, t_separacao;
+    double areas[4];     // área frontal nas fases 1, 2, 3 e 4, m^2
+    double carga, perigeu, apogeu, t_separacao;
     double angulo_manobra, guia_a, guia_b, extra_virtual;
     double limite_g, q_reduz, pot_maxq;
 };
@@ -160,12 +161,12 @@ double inclinacao_nariz(const Voo& voo, double t, const Estado& e, const Constan
 
 struct Arrasto { double radial, tangencial, q; };
 
-Arrasto arrasto(const Voo& voo, const Estado& e, const Constantes& c) {
+Arrasto arrasto(const Voo& voo, int fase, const Estado& e, const Constantes& c) {
     double r = e[0], vr = e[2], vt = e[3];
     double rho = atmosfera(r - c.raio, c).rho;
     double ur = vr, ut = vt - c.omega_local * r;     // velocidade em relação ao ar
     double v = std::hypot(ur, ut);
-    double k = 0.5 * rho * c.cd * voo.area * v;
+    double k = 0.5 * rho * c.cd * voo.areas[fase - 1] * v;
     return {-k * ur, -k * ut, 0.5 * rho * v * v};
 }
 
@@ -173,7 +174,7 @@ Arrasto arrasto(const Voo& voo, const Estado& e, const Constantes& c) {
 double potencia(const Voo& voo, int fase, double t, const Estado& y, const Constantes& c) {
     if (fase == 4 || (voo.limite_g <= 0 && voo.q_reduz <= 0)) return 1.0;
     double r = y[0], m = y[4];
-    Arrasto arr = arrasto(voo, y, c);
+    Arrasto arr = arrasto(voo, fase, y, c);
     double u = 1.0;
     if (voo.q_reduz > 0) {                        // entra aos poucos, sem "piscar"
         double entrada = std::fmin(std::fmax((arr.q / 1000 / voo.q_reduz - 0.9) / 0.1, 0.0), 1.0);
@@ -228,7 +229,7 @@ Estado derivadas(const Voo& voo, double t, const Estado& e, int fase, const Cons
                  double u, double ramo) {
     double r = e[0], vr = e[2], vt = e[3], m = e[4];
     Motor mot = motores(voo, fase, r - c.raio, c, u);
-    Arrasto arr = arrasto(voo, e, c);
+    Arrasto arr = arrasto(voo, fase, e, c);
     double ang = inclinacao_nariz(voo, t, e, c, ramo);
     return {
         vr,
@@ -270,7 +271,7 @@ void registrar(const Voo& voo, double* linha, double t, const Estado& y, int fas
     double r = y[0], theta = y[1], vr = y[2], vt = y[3], m = y[4];
     double u = potencia(voo, fase, t, y, c);
     Motor mot = motores(voo, fase, r - c.raio, c, u);
-    Arrasto arr = arrasto(voo, y, c);
+    Arrasto arr = arrasto(voo, fase, y, c);
     double ang = inclinacao_nariz(voo, t, y, c, t);
     double sentida = std::hypot(mot.empuxo * std::sin(ang) + arr.radial,
                                 mot.empuxo * std::cos(ang) + arr.tangencial);
@@ -290,7 +291,7 @@ void registrar(const Voo& voo, double* linha, double t, const Estado& y, int fas
 
 // o Python pergunta isto para saber se a biblioteca compilada está em dia
 extern "C" int colunas() { return COLUNAS; }
-extern "C" int versao() { return 5; }   // muda quando a física muda
+extern "C" int versao() { return 6; }   // muda quando a física muda
 
 // =============================================================================
 // 6. A simulação (a função principal que o Python usa)

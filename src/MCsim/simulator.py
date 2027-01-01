@@ -214,11 +214,21 @@ def montar_foguete(campos, carga, perigeu=200.0, apogeu=200.0):
     if twr < 1.1:
         raise ValueError(f"REPROVADO: TWR na decolagem {twr:.2f} (minimo 1,1).")
 
-    area = diametro("n_diam")**2 + (nb * diametro("b_diam")**2 if nb else 0)
+    # area frontal de cada fase: a cada separacao sobra so o que continua voando.
+    # Vale o mais largo entre o nucleo e o superior, que fica em cima dele.
+    # Sem o diametro do superior, usa o do nucleo.
+    def circulo(d):
+        return math.pi / 4 * d**2
+
+    d_sup = diametro("s_diam") if campos["s_diam"].strip() else diametro("n_diam")
+    a_superior = circulo(d_sup)
+    a_nucleo = max(circulo(diametro("n_diam")), a_superior)
+    a_boosters = nb * circulo(diametro("b_diam")) if nb else 0
     fim = queima_nucleo + superior.propelente / superior.consumo
     angulo, guia_a, guia_b = GUIA_SOYUZ            # ponto de partida do ajuste
     VOO = physics.Voo(nucleo=nucleo, superior=superior, booster=booster,
-                      area=math.pi / 4 * area, carga=carga,
+                      areas=(a_nucleo + a_boosters, a_nucleo, a_superior, a_superior),
+                      carga=carga,
                       perigeu=perigeu, apogeu=apogeu, t_separacao=t_sep,
                       duracao_max=float(max(600, math.ceil(fim + 60))),
                       angulo_manobra=angulo, guia_a=guia_a, guia_b=guia_b)

@@ -34,9 +34,9 @@ class Estagio(ct.Structure):
 
 class Voo(ct.Structure):
     _fields_ = ([("nucleo", Estagio), ("superior", Estagio), ("booster", Estagio),
-                 ("tem_booster", ct.c_int)]
+                 ("tem_booster", ct.c_int), ("areas", ct.c_double * 4)]
                 + [(n, ct.c_double) for n in
-                   ("area", "carga", "perigeu", "apogeu", "t_separacao",
+                   ("carga", "perigeu", "apogeu", "t_separacao",
                     "angulo_manobra", "guia_a", "guia_b", "extra_virtual",
                     "limite_g", "q_reduz", "pot_maxq")])
 
@@ -62,7 +62,7 @@ _lib.simular.restype = ct.c_int
 NOMES = ("t", "h", "v", "g", "twr", "q", "m", "x", "vr", "vt", "fase", "pot")
 
 # uma libphysics.so antiga escreveria as colunas trocadas: melhor recusar
-if (not hasattr(_lib, "versao") or _lib.versao() != 5
+if (not hasattr(_lib, "versao") or _lib.versao() != 6
         or _lib.colunas() != len(NOMES)):
     raise ImportError("libphysics.so desatualizada: compile o physics.cpp de novo")
 
@@ -78,7 +78,7 @@ def simular(voo, duracao=None, dt=0.05):
     """Mesmo contrato do physics.simular: devolve (dados, info)."""
     duracao = duracao or voo.duracao_max
     v = Voo(_estagio(voo.nucleo), _estagio(voo.superior), _estagio(voo.booster),
-            1 if voo.booster else 0, voo.area, voo.carga, voo.perigeu, voo.apogeu,
+            1 if voo.booster else 0, (ct.c_double * 4)(*voo.areas), voo.carga, voo.perigeu, voo.apogeu,
             voo.t_separacao, voo.angulo_manobra, voo.guia_a, voo.guia_b,
             voo.extra_virtual, voo.limite_g, voo.q_reduz, voo.pot_maxq)
     c = Constantes(physics.G0, physics.MU, physics.RAIO, physics.OMEGA_LOCAL,
