@@ -397,9 +397,9 @@ def texto_do_tanque(t):
     return frase.strip()
 
 
-def calcular_missao(textos, missao):
-    """Toda a conta de uma missao (sem mexer na janela)."""
-    perigeu, apogeu, carga, inicio, fim = missao
+def guiar(textos, missao):
+    """Monta o foguete em VOO e ajusta a guiagem. Devolve (avisos, resolveu, sobra)."""
+    perigeu, apogeu, carga = missao[:3]
     avisos = montar_foguete(textos, carga, perigeu, apogeu)
     VOO.limite_g = float(textos.get("limite_g", "0").replace(",", ".") or 0)
     reduzir = textos.get("maxq") == "1"
@@ -413,7 +413,13 @@ def calcular_missao(textos, missao):
             ajustar_guiagem()
             livre, _ = simular(VOO, VOO.duracao_max, 0.2)
             VOO.q_reduz = 0.9 * max(livre["q"])     # alivia em volta do pico
-    resolveu, folga = ajustar_guiagem()
+    return avisos, *ajustar_guiagem()
+
+
+def calcular_missao(textos, missao):
+    """Toda a conta de uma missao (sem mexer na janela)."""
+    inicio, fim = missao[3:]
+    avisos, resolveu, folga = guiar(textos, missao)
     frase, cor = veredito(resolveu, folga)
     dados, info = simular(VOO, VOO.duracao_max, 0.2)
     # So a subida conta nos alertas: se nao chegou em orbita, o voo calculado ja

@@ -34,6 +34,7 @@ from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
 from matplotlib.figure import Figure
 
 import diario
+import foguetes
 import physics
 from foguetes import FOGUETES
 from physics import MU, OMEGA_LOCAL, RAIO
@@ -660,6 +661,14 @@ class Janela(QMainWindow):
         self.botao_simular.setObjectName("simular")
         self.botao_simular.clicked.connect(lambda: self.confirmar())
         corpo.addWidget(self.botao_simular)
+        self.botao_comparar = QPushButton("Comparar com...")
+        menu = QMenu(self.botao_comparar)
+        for nome in FOGUETES:
+            menu.addAction(nome, lambda _=False, n=nome: self.comparar_com(n))
+        menu.addSeparator()
+        menu.addAction("Missão salva...", lambda: self.comparar_com())
+        self.botao_comparar.setMenu(menu)
+        corpo.addWidget(self.botao_comparar)
         return moldura
 
     def _criar_secao(self, pref, titulo):
@@ -792,36 +801,45 @@ class Janela(QMainWindow):
         self.avisar(f"{nota} Clique em Simular.")
 
     # ------------------------------------------------------------------ simular
-    def confirmar(self):
-        """Valida os campos e faz a conta em paralelo, sem congelar a janela."""
+    def ler_lancamento(self):
+        """Os campos da tela, conferidos: (textos, missão). ValueError se algo não serve."""
         textos = {k: self.valor(k) for k in self.campos}
         textos.update(inicio="0", fim="")           # o tempo agora é pela barra
+        minutos = textos["limite_t"].strip().replace(",", ".")
+        if minutos:                                  # o simulator usa segundos
+            try:
+                valor = float(minutos)
+            except ValueError:
+                valor = 0
+            if not 1 <= valor <= 360:
+                raise ValueError("Simular até: use de 1 a 360 minutos.")
+            textos["fim"] = str(valor * 60)
+        missao = sim.ler_campos(textos)
+        sim.montar_foguete(textos, missao[2])
+        for chave in ("limite_g", "maxq_kpa", "maxq_pot"):
+            if chave == "maxq_kpa" and not textos[chave].strip():
+                continue                    # vazio = automatico
+            valor = float(textos[chave].replace(",", "."))
+            if not 0 < valor <= 100:
+                raise ValueError("G max, kPa e %: use números de 1 a 100.")
+        return textos, missao
+
+    def ocupar(self, ocupado):
+        """Enquanto uma conta usa o simulator, nada mais pode montar outro foguete nele."""
+        self.calculando = ocupado
+        for peca in (self.botao_simular, self.botao_comparar, self.acao_prontos,
+                     self.acao_abrir):
+            peca.setEnabled(not ocupado)
+
+    def confirmar(self):
+        """Valida os campos e faz a conta em paralelo, sem congelar a janela."""
         try:
-            minutos = textos["limite_t"].strip().replace(",", ".")
-            if minutos:                                  # o simulator usa segundos
-                try:
-                    valor = float(minutos)
-                except ValueError:
-                    valor = 0
-                if not 1 <= valor <= 360:
-                    raise ValueError("Simular até: use de 1 a 360 minutos.")
-                textos["fim"] = str(valor * 60)
-            missao = sim.ler_campos(textos)
-            sim.montar_foguete(textos, missao[2])
-            for chave in ("limite_g", "maxq_kpa", "maxq_pot"):
-                if chave == "maxq_kpa" and not textos[chave].strip():
-                    continue                    # vazio = automatico
-                valor = float(textos[chave].replace(",", "."))
-                if not 0 < valor <= 100:
-                    raise ValueError("G max, kPa e %: use números de 1 a 100.")
+            textos, missao = self.ler_lancamento()
         except ValueError as erro:
             self.avisar(str(erro), VERMELHO)
             return
         self.parar()
-        self.calculando = True
-        self.botao_simular.setEnabled(False)
-        self.acao_prontos.setEnabled(False)
-        self.acao_abrir.setEnabled(False)
+        self.ocupar(True)
         self.avisar("Calculando a trajetória...")
         self.progresso.show()
         caixa = {}
@@ -841,11 +859,8 @@ class Janela(QMainWindow):
             if conta.is_alive():
                 QTimer.singleShot(150, conferir)
                 return
-            self.calculando = False
+            self.ocupar(False)
             self.progresso.hide()
-            self.botao_simular.setEnabled(True)
-            self.acao_prontos.setEnabled(True)
-            self.acao_abrir.setEnabled(True)
             if "resultado" in caixa:
                 self.mostrar(*caixa["resultado"])
             else:
@@ -1175,7 +1190,8 @@ class Janela(QMainWindow):
             self.pasta = str(Path(caminho).parent)
             self.carregar_missao(caminho)
 
-    def carregar_missao(self, caminho):
+    def ler_missao(self, caminho):
+        """O conteúdo conferido de uma missão salva, ou None (e avisa o que houve)."""
         from window_manual import CENARIOS
         from rendezvous import CRITERIOS
         import interplanetario
@@ -1183,7 +1199,7 @@ class Janela(QMainWindow):
         from window_orbit import MAX_ESTAGIOS, NINGUEM
         orbita = self.tela_orbita
         try:
-            m = diario.abrir_missao(caminho, self.missao_inicial, dict(
+            return diario.abrir_missao(caminho, self.missao_inicial, dict(
                 motores=sim.MOTORES, motores_orbita=orbita.motores, unidades=sim.UNIDADES,
                 destinos=[orbita.destino.itemText(i) for i in range(orbita.destino.count())],
                 cenarios=CENARIOS, max_estagios=MAX_ESTAGIOS,
@@ -1192,10 +1208,15 @@ class Janela(QMainWindow):
                 estilingues=[NINGUEM, *planetas.PLANETAS]))
         except ValueError as erro:
             self.recado(str(erro), True)
-            return
         except OSError:
             self.recado("Não consegui abrir esse arquivo.", True)
+        return None
+
+    def carregar_missao(self, caminho):
+        m = self.ler_missao(caminho)
+        if m is None:
             return
+        orbita = self.tela_orbita
         for chave, valor in m["lancamento"].items():
             self.definir(chave, valor)
         self.trocar_extras(m["extras"])
@@ -1213,6 +1234,41 @@ class Janela(QMainWindow):
         self.trocar_perfil(m["modo"])
         if m["modo"] == 0:
             self.recado(f"Missão aberta: {Path(caminho).name}. Clique em Simular.")
+
+    # ------------------------------------------------------------------ comparar
+    def comparar_com(self, nome=None):
+        """Abre a comparação do foguete da tela com um pronto ou, sem nome, um salvo."""
+        from window_comparar import Comparacao
+        if nome:
+            campos, extras, _ = FOGUETES[nome]
+        else:
+            caminho, _ = QFileDialog.getOpenFileName(self, "Comparar com a missão", self.pasta,
+                                                     "Missão (*.json)")
+            m = self.ler_missao(caminho) if caminho else None
+            if m is None:
+                return
+            campos, extras = m["lancamento"], m["extras"]
+        try:
+            daqui, missao = self.ler_lancamento()
+            # a órbita é a desta tela; o resto (carga, limites) é de cada foguete
+            outro = dict(campos, perigeu=daqui["perigeu"], apogeu=daqui["apogeu"],
+                         inicio="0", fim="")
+            for i, estagio in enumerate(extras, 3):
+                outro.update({f"e{i}_{k}": v for k, v in estagio.items()})
+            sim.ler_campos(outro)
+        except ValueError as erro:
+            self.avisar(str(erro), VERMELHO)
+            return
+        nomes = [foguetes.nome_de(daqui) or "Foguete da tela",
+                 nome or foguetes.nome_de(outro) or Path(caminho).stem]
+        if nomes[0] == nomes[1]:
+            nomes = [f"{nomes[0]} (tela)", f"{nomes[1]} (pronto)" if nome else
+                     f"{nomes[1]} (arquivo)"]
+        self.ocupar(True)
+        janela = Comparacao(self, sim, list(zip(nomes, (daqui, outro))),
+                            f"{missao[0]:.0f} x {missao[1]:.0f} km", lambda: self.ocupar(False))
+        self.janelinhas.append(janela)
+        janela.show()
 
     # ------------------------------------------------------------------ janelinhas
     def nova_janela(self, titulo, largura, altura):

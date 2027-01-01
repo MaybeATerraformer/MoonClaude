@@ -21,6 +21,7 @@ sys.path.insert(0, str(RAIZ / "src" / "MCsim"))
 import numpy as np                       # noqa: E402
 
 import bridgepycpp                       # noqa: E402
+import comparar                          # noqa: E402
 import estilingue                        # noqa: E402
 import foguetes                          # noqa: E402
 import interplanetario                   # noqa: E402
@@ -40,11 +41,15 @@ class Lancamento(unittest.TestCase):
     SOBRA = {"Soyuz-2.1a": 126, "Soyuz-2.1b": 828, "Proton-M": 354, "Zenit-2": 560,
              "Energia": 518}
 
-    def voar(self, nome):
+    def campos(self, nome):
         campos, extras, _ = foguetes.FOGUETES[nome]
         campos = dict(campos, inicio="0", fim="")
         for i, estagio in enumerate(extras, 3):
             campos.update({f"e{i}_{k}": v for k, v in estagio.items()})
+        return campos
+
+    def voar(self, nome):
+        campos = self.campos(nome)
         with contextlib.redirect_stdout(io.StringIO()):
             return simulator.calcular_missao(campos, simulator.ler_campos(campos))[2]
 
@@ -56,6 +61,16 @@ class Lancamento(unittest.TestCase):
                 self.assertTrue(titulo.startswith(nome + ": VIAVEL: sobram "), titulo)
                 achado = float(titulo.split("sobram ")[1].split()[0])
                 self.assertAlmostEqual(achado, sobra, delta=5)
+
+    def test_carga_maxima(self):
+        """Com a carga máxima do modo Comparar, o Zenit-2 chega com os tanques vazios."""
+        campos = self.campos("Zenit-2")
+        with contextlib.redirect_stdout(io.StringIO()):
+            maxima = comparar.carga_maxima(simulator, campos, comparar.voar(simulator, campos))
+            no_limite = comparar.voar(simulator, campos, maxima)
+        self.assertAlmostEqual(maxima, 18060, delta=100)
+        self.assertTrue(no_limite["chegou"])
+        self.assertLess(no_limite["sobra"], 15)
 
     def test_python_igual_ao_cpp(self):
         self.voar("Soyuz-2.1a")
