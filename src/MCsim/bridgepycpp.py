@@ -10,15 +10,19 @@ import ctypes as ct
 from pathlib import Path
 
 import physics
+from caminhos import EXTENSOES
 
 
 def _achar_biblioteca():
     aqui = Path(__file__).resolve().parent
     # procura na mesma pasta e na CppPhysics, ao lado desta
-    for caminho in (aqui / "libphysics.so", aqui.parent / "CppPhysics" / "libphysics.so"):
-        if caminho.exists():
-            return caminho
-    raise ImportError("libphysics.so nao encontrada: compile o physics.cpp")
+    # aceita .dll (Windows) ou .so (Linux)
+    for pasta in (aqui, aqui.parent / "CppPhysics"):
+        for ext in EXTENSOES:
+            caminho = pasta / ("libphysics" + ext)
+            if caminho.exists():
+                return caminho
+    raise ImportError("libphysics.dll/.so nao encontrada: compile o physics.cpp")
 
 
 # ---- os mesmos pacotes do C++, na MESMA ordem e com os mesmos tipos ----

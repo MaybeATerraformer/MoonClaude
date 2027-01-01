@@ -8,6 +8,7 @@ sem vento; da rotacao entra a parte alinhada com a orbita de 51,6 graus.
 import math
 import sys
 
+import caminhos                                         # acha a PySpace em src/libs
 from parameters import ChemEngines, Engine, pairs       # a PySpace
 import parameters
 import physics                                          # a fisica do voo
