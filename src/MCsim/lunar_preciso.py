@@ -9,6 +9,7 @@ import os
 
 import orbital
 from orbital import G0, MU, RAIO
+import caminhos                                         # acha a PySpace em src/libs
 from parameters import Gravities, MoonsDistances, Radius
 
 MAX_LINHAS = 100_000
@@ -22,8 +23,10 @@ def biblioteca():
         return _lib
     aqui = os.path.dirname(os.path.abspath(__file__))
     for pasta in (aqui, os.path.join(aqui, "..", "CppPhysics")):
-        caminho = os.path.join(pasta, "liborbital.so")
-        if os.path.exists(caminho):
+        for ext in caminhos.EXTENSOES:                  # .dll (Windows) ou .so (Linux)
+            caminho = os.path.join(pasta, "liborbital" + ext)
+            if not os.path.exists(caminho):
+                continue
             lib = ctypes.CDLL(caminho)
             vetor = ctypes.POINTER(ctypes.c_double)
             lib.propagar.argtypes = [vetor, ctypes.c_double, ctypes.c_double, vetor,
@@ -31,7 +34,8 @@ def biblioteca():
             _lib = lib
             return lib
     raise ValueError("Falta compilar: g++ -std=c++17 -O2 -shared -fPIC "
-                     "CppPhysics/orbital.cpp -o CppPhysics/liborbital.so")
+                     "CppPhysics/orbital.cpp -o CppPhysics/liborbital.so "
+                     "(no Windows: -static e liborbital.dll)")
 
 
 def propagar(estado, t0, t_fim, sistema, parar=False):

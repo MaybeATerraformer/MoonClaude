@@ -10,6 +10,7 @@ Simplificacoes:
 """
 import math
 
+import caminhos                                         # acha a PySpace em src/libs
 from parameters import Gravities, Radius        # a PySpace
 
 MU = Gravities.earG                 # m^3/s^2

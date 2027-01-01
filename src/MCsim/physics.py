@@ -21,6 +21,7 @@ um referencial que NÃO gira junto com a Terra.
 import math
 from dataclasses import dataclass
 
+import caminhos                                         # acha a PySpace em src/libs
 from parameters import Gravities, Radius          # a sua PySpace
 
 
