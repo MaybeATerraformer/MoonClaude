@@ -7,6 +7,7 @@ from PyQt6.QtGui import QColor, QFontDatabase, QKeySequence, QPainter, QPen, QPo
 from PyQt6.QtWidgets import (QComboBox, QGridLayout, QHBoxLayout, QPushButton,
                              QVBoxLayout, QWidget)
 
+import diario
 import orbital
 from rendezvous import cw
 from window import FRACO, LARANJA, TEXTO, VERDE, VERMELHO, linha_de, painel, pintar, rotulo
@@ -78,6 +79,7 @@ class TelaManual(QWidget):
     def __init__(self, veredito):
         super().__init__()
         self.veredito = veredito
+        self.ao_mudar = lambda: None        # a janela troca: atualiza o diario
         self.n = math.sqrt(orbital.MU / (orbital.RAIO + ALTITUDE * 1000) ** 3)
         self.estado = (0, -200, 0, 0)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
@@ -178,9 +180,21 @@ class TelaManual(QWidget):
         self.estado = (x, y, 0.0, 0.0)
         self.t, self.gasto, self.acabou = 0.0, 0.0, False
         self.rastro = [(x, y)]
+        # o voo inteiro, para o CSV e para o diario
+        self.historia = {k: [] for k in ("t", "x", "y", "vx", "vy", "gasto")}
+        self.diario = [(0.0, diario.NORMAL, f"Começo: {self.cenario.currentText()}")]
+        self.anotar()
         self.veredito.setText("Leve a nave até o alvo!")
         pintar(self.veredito, FRACO)
         self.mostrar()
+
+    def anotar(self, texto=None, nivel=diario.NORMAL):
+        """Grava o instante atual e, se tiver texto, uma linha no diario."""
+        for chave, valor in zip(self.historia, (self.t, *self.estado, self.gasto)):
+            self.historia[chave].append(valor)
+        if texto:
+            self.diario.append((self.t, nivel, texto))
+        self.ao_mudar()
 
     def empurrar(self, dx, dy):
         if self.acabou:
@@ -189,6 +203,8 @@ class TelaManual(QWidget):
         x, y, vx, vy = self.estado
         self.estado = (x, y, vx + dx * dv, vy + dy * dv)
         self.gasto += dv
+        lado = {(1, 0): "cima", (-1, 0): "baixo", (0, 1): "frente", (0, -1): "trás"}[dx, dy]
+        self.anotar(f"Empurrão para {lado}: {diario.num(dv, 2)} m/s")
         self.mostrar()
 
     def frear(self):
@@ -198,6 +214,7 @@ class TelaManual(QWidget):
         x, y, vx, vy = self.estado
         self.estado = (x, y, 0.0, 0.0)
         self.gasto += math.hypot(vx, vy)
+        self.anotar(f"Parou em relação ao alvo: {diario.num(math.hypot(vx, vy), 2)} m/s")
         self.mostrar()
 
     def play(self):
@@ -225,6 +242,8 @@ class TelaManual(QWidget):
             self.t += dt
             segundos -= dt
             self.conferir()
+        if not self.acabou:             # a chegada ja foi anotada em conferir
+            self.anotar()
         self.rastro.append(self.estado[:2])
         del self.rastro[:-2000]
         self.mostrar()
@@ -242,6 +261,7 @@ class TelaManual(QWidget):
         else:
             texto, cor = (f"BATEU a {vel:.2f} m/s (máximo {VEL_ACOPLA}). Recomece!",
                           VERMELHO)
+        self.anotar(texto, diario.NORMAL if cor == VERDE else diario.ALERTA)
         self.veredito.setText(texto)
         pintar(self.veredito, cor)
 

@@ -13,6 +13,7 @@ from parameters import ChemEngines, Engine, pairs       # a PySpace
 import parameters
 import physics                                          # a fisica do voo
 import analise                                          # balanco e verificacoes
+import diario                                           # o que aconteceu no voo
 import guiagem                                          # ajuste da trajetoria
 from physics import G0, T_VERTICAL, T_MANOBRA
 
@@ -262,7 +263,7 @@ def resumo(d, info):
     i = max(range(len(d["q"])), key=d["q"].__getitem__)
     print(f"Decolagem: {d['m'][0]:.1f} t, TWR {d['twr'][0]:.2f}")
     print(f"Max Q: {d['q'][i]:.1f} kPa em t={d['t'][i]:.0f} s, {d['h'][i]:.1f} km")
-    print(f"Fim da simulacao (t={d['t'][-1]:.0f} s): {d['h'][-1]:.1f} km, "
+    print(f"Fim da subida (t={d['t'][-1]:.0f} s): {d['h'][-1]:.1f} km, "
           f"{d['v'][-1]:.0f} m/s (relativa ao ar), {d['g'][-1]:.2f} g")
     print(f"G maximo: {max(d['g']):.2f} g ")
     if info["orbita"] and info["orbita"][0] < 100:
@@ -378,16 +379,21 @@ def calcular_missao(textos, missao):
     resolveu, folga = ajustar_guiagem()
     frase, cor = veredito(resolveu, folga)
     dados, info = simular(VOO, VOO.duracao_max, 0.2)
-    resumo(dados, info)
+    # So a subida conta nos alertas: se nao chegou em orbita, o voo calculado ja
+    # inclui a queda, e o ar na volta pareceria um Max Q enorme do lancamento.
+    corte = info["marcos"].get("Corte final", dados["t"][-1])
+    n = sum(t <= corte for t in dados["t"])
+    subida = {k: v[:n] for k, v in dados.items()}
+    resumo(subida, info)
     print(frase)
-    texto = analise.relatorio(VOO, dados, info, resolveu, folga, NOME == "Soyuz-2.1a")
+    texto = analise.relatorio(VOO, subida, info, resolveu, folga, NOME == "Soyuz-2.1a")
     print("\n" + texto)
-    if max(dados["q"]) > 60:        # limite de referencia, nao e de um foguete real
-        avisos.append(f"ALERTA: Max Q de {max(dados['q']):.0f} kPa, a estrutura "
+    if max(subida["q"]) > 60:        # limite de referencia, nao e de um foguete real
+        avisos.append(f"ALERTA: Max Q de {max(subida['q']):.0f} kPa, a estrutura "
                       "provavelmente nao aguenta")
     teto = VOO.limite_g or 6
-    if max(dados["g"]) > teto * 1.01:
-        avisos.append(f"ALERTA: pico de {max(dados['g']):.1f} g (limite {teto:g} g)")
+    if max(subida["g"]) > teto * 1.01:
+        avisos.append(f"ALERTA: pico de {max(subida['g']):.1f} g (limite {teto:g} g)")
     if cor == "green" and any(a.startswith("ALERTA") for a in avisos):
         cor = "darkorange"          # chega em orbita so no papel
     titulo = f"{NOME}: {frase}"
@@ -411,7 +417,8 @@ def calcular_missao(textos, missao):
         longo, _ = simular(VOO, fim, 0.2)
         manter = [i for i, t in enumerate(longo["t"]) if t >= inicio]
         trecho = {k: [v[i] for i in manter] for k, v in longo.items()}
-    return trecho, eventos(dados, info), titulo, cor, texto
+    notas = diario.do_lancamento(VOO, subida, info, resolveu, folga, avisos, trecho)
+    return trecho, eventos(subida, info), titulo, cor, texto, notas
 
 
 montar_foguete(SOYUZ, 7200)       # comeca com a Soyuz

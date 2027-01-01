@@ -18,20 +18,22 @@ import html
 import math
 import sys
 from bisect import bisect_right
+from pathlib import Path
 from threading import Thread
 from time import perf_counter
 
-from PyQt6.QtCore import QPointF, QRectF, Qt, QTimer
+from PyQt6.QtCore import QPointF, QRectF, QStandardPaths, Qt, QTimer
 from PyQt6.QtGui import QColor, QFont, QFontDatabase, QPainter, QPalette, QPen, QPolygonF
 from PyQt6.QtWidgets import (
-    QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QFrame, QGridLayout,
-    QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMenu, QProgressBar, QPushButton,
+    QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QFileDialog, QFrame, QGridLayout,
+    QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow, QMenu, QProgressBar, QPushButton,
     QRadioButton, QSlider, QStackedWidget, QTableWidget, QTableWidgetItem, QTextEdit, QToolButton,
     QVBoxLayout, QWidget)
 
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
 from matplotlib.figure import Figure
 
+import diario
 import physics
 from physics import MU, OMEGA_LOCAL, RAIO
 
@@ -378,6 +380,12 @@ class Janela(QMainWindow):
         self.tela_manual = TelaManual(self.veredito_manual)
         self.paginas.addWidget(self.tela_manual)
 
+        self.diario_lancamento = []
+        self.tabela_diario, self.diario_mostrado = None, None
+        self.pasta = QStandardPaths.writableLocation(          # a ultima pasta usada
+            QStandardPaths.StandardLocation.DocumentsLocation) or str(Path.home())
+        self.tela_orbita.ao_mudar = self.tela_manual.ao_mudar = self.atualizar_diario
+
         # valores iniciais (Soyuz) e, só depois, os sinais de "campo mudou"
         padroes = dict(sim.SOYUZ, perigeu="200", apogeu="200", carga="7200",
                        tripulado="0", limite_g="8", maxq="0", maxq_kpa="", maxq_pot="72",
@@ -393,6 +401,7 @@ class Janela(QMainWindow):
                 peca.toggled.connect(self.campos_mudaram)
         for pref, _ in ESTAGIOS:
             self.atualizar_leitura(pref)
+        self.missao_inicial = self.missao()     # completa arquivos com campo faltando
 
     # ------------------------------------------------------------------ campos
     def valor(self, chave):
@@ -433,6 +442,9 @@ class Janela(QMainWindow):
         pontos.setStyleSheet("QToolButton::menu-indicator { image: none; }"
                              "QToolButton { font-size: 14pt; font-weight: bold; }")
         menu = QMenu(pontos)
+        self.acao_abrir = menu.addAction("Abrir missão...", self.abrir_missao)
+        menu.addAction("Salvar missão...", self.salvar_missao)
+        menu.addSeparator()
         menu.addAction("Motores da PySpace", self.janela_motores)
         menu.addAction("Verificação do voo", self.janela_verificacao)
         menu.addAction("Sobre o modelo", self.janela_sobre)
@@ -455,6 +467,12 @@ class Janela(QMainWindow):
             self.perfis.addButton(botao, i)
             linha.addWidget(botao)
         self.perfis.idClicked.connect(self.trocar_perfil)
+        # valem para o modo que estiver aberto
+        for texto, acao in (("Diário", self.janela_do_diario),
+                            ("Salvar voo (CSV)", self.salvar_voo)):
+            botao = QPushButton(texto)
+            botao.clicked.connect(lambda _, a=acao: a())
+            linha.addWidget(botao)
 
         self.veredito = rotulo("Monte o foguete e clique em Simular", fraco=True)
         self.veredito.setWordWrap(True)
@@ -482,6 +500,7 @@ class Janela(QMainWindow):
         self.veredito_manual.setVisible(numero == 2)
         if numero == 2:
             self.tela_manual.setFocus()            # para as setas funcionarem
+        self.atualizar_diario()
 
     # ------------------------------------------------------------------ esquerda
     def _coluna_mapa(self):
@@ -722,6 +741,7 @@ class Janela(QMainWindow):
         self.calculando = True
         self.botao_simular.setEnabled(False)
         self.acao_restaurar.setEnabled(False)
+        self.acao_abrir.setEnabled(False)
         self.avisar("Calculando a trajetória...")
         self.progresso.show()
         caixa = {}
@@ -745,6 +765,7 @@ class Janela(QMainWindow):
             self.progresso.hide()
             self.botao_simular.setEnabled(True)
             self.acao_restaurar.setEnabled(True)
+            self.acao_abrir.setEnabled(True)
             if "resultado" in caixa:
                 self.mostrar(*caixa["resultado"])
             else:
@@ -752,7 +773,7 @@ class Janela(QMainWindow):
 
         conferir()
 
-    def mostrar(self, dados, marcos, titulo, cor, texto):
+    def mostrar(self, dados, marcos, titulo, cor, texto, notas):
         """Coloca um voo novo na tela."""
         self.dados, self.relatorio, self.voo = dados, texto, sim.VOO
         # guarda as quantidades deste voo (os campos podem mudar depois)
@@ -801,6 +822,8 @@ class Janela(QMainWindow):
             self.vistas.buttons()[1].setChecked(True)          # pula para "Subida"
         self.montar_graficos()
         self.ir_para(0)
+        self.diario_lancamento = notas
+        self.atualizar_diario()
 
     # ------------------------------------------------------------------ gráficos
     def montar_graficos(self):
@@ -935,6 +958,166 @@ class Janela(QMainWindow):
     def parar(self):
         self.relogio.stop()
         self.botao_play.setText("Play")
+
+    # ------------------------------------------------------------------ diário e arquivos
+    def diario_atual(self):
+        return (self.diario_lancamento, self.tela_orbita.diario,
+                self.tela_manual.diario)[self.paginas.currentIndex()]
+
+    def janela_do_diario(self):
+        """Uma janela só, que acompanha o modo aberto. Clicar leva o voo até lá."""
+        if self.tabela_diario is None:
+            self.topo_diario = self.nova_janela("diário de voo", 620, 420)
+            coluna = QVBoxLayout(self.topo_diario)
+            self.so_avisos = QCheckBox("Só avisos e alertas")
+            self.so_avisos.toggled.connect(lambda: self.atualizar_diario(True))
+            coluna.addWidget(self.so_avisos)
+            tabela = self.tabela_diario = QTableWidget(0, 3)
+            tabela.setHorizontalHeaderLabels(("Tempo", "Nível", "O que aconteceu"))
+            tabela.verticalHeader().hide()
+            tabela.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+            tabela.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+            tabela.setWordWrap(True)
+            for c in range(3):          # a última coluna fica com o resto da largura
+                tabela.horizontalHeader().setSectionResizeMode(
+                    c, QHeaderView.ResizeMode.Stretch if c == 2
+                    else QHeaderView.ResizeMode.ResizeToContents)
+            tabela.cellClicked.connect(self.diario_clicado)
+            coluna.addWidget(tabela)
+            self.dica_diario = rotulo("", fraco=True)
+            coluna.addWidget(self.dica_diario)
+        self.atualizar_diario(True)
+        self.topo_diario.show()
+        self.topo_diario.raise_()
+
+    def atualizar_diario(self, forcar=False):
+        if self.tabela_diario is None:
+            return
+        notas, modo = self.diario_atual(), self.paginas.currentIndex()
+        # pilotando, isto é chamado 20 vezes por segundo: só refaz se mudou
+        if (not forcar and self.diario_mostrado is notas
+                and self.linhas_lidas == len(notas)):
+            return
+        self.diario_mostrado, self.linhas_lidas = notas, len(notas)
+        from window_orbit import tempo_legivel      # aqui dentro: ela importa este arquivo
+        self.linhas_diario = [n for n in notas
+                              if n[1] != diario.NORMAL or not self.so_avisos.isChecked()]
+        self.tabela_diario.setRowCount(len(self.linhas_diario))
+        for i, (t, nivel, texto) in enumerate(self.linhas_diario):
+            quando = f"{diario.num(t, 1)} s" if modo == 0 else tempo_legivel(t)
+            for c, valor in enumerate((f"T+{quando}", nivel, texto)):
+                celula = QTableWidgetItem(valor)
+                if nivel != diario.NORMAL:
+                    celula.setForeground(QColor(VERMELHO if nivel == diario.ALERTA
+                                                else LARANJA))
+                self.tabela_diario.setItem(i, c, celula)
+        self.tabela_diario.resizeRowsToContents()
+        self.dica_diario.setText(
+            ("Simule um voo primeiro.", "Calcule uma manobra primeiro.", "")[modo] if not notas
+            else "Pilotando, o voo não volta no tempo." if modo == 2
+            else "Clique em uma linha para levar o voo até aquele instante.")
+
+    def diario_clicado(self, linha, _):
+        t = self.linhas_diario[linha][0]
+        modo = self.paginas.currentIndex()
+        if modo == 0:
+            self.parar()
+            self.ir_para(t)
+        elif modo == 1:
+            self.tela_orbita.parar()
+            self.tela_orbita.ir_para(t)
+
+    def recado(self, texto, ruim=False):
+        """Escreve no aviso do modo aberto (ou na barra de cima, no Pilotar)."""
+        peca = (self.aviso, self.tela_orbita.aviso,
+                self.veredito_manual)[self.paginas.currentIndex()]
+        peca.setText(texto)
+        pintar(peca, VERMELHO if ruim else VERDE)
+
+    def _escolher_para_salvar(self, titulo, nome, final, filtro):
+        caminho, _ = QFileDialog.getSaveFileName(
+            self, titulo, str(Path(self.pasta) / nome), filtro)
+        if not caminho:
+            return None                                     # cancelou
+        # o Linux não completa o final do nome sozinho
+        if not caminho.lower().endswith(final):
+            caminho += final
+            if Path(caminho).exists():      # o Qt só perguntou sobre o nome sem o final
+                self.recado(f"Já existe {Path(caminho).name}: escolha outro nome.", True)
+                return None
+        self.pasta = str(Path(caminho).parent)
+        return caminho
+
+    def salvar_voo(self):
+        modo = self.paginas.currentIndex()
+        if modo == 0 and self.dados:
+            tabela = diario.tabela_lancamento(self.dados)
+        elif modo == 1 and self.tela_orbita.resultado:
+            tabela = diario.tabela_orbita(self.tela_orbita.resultado)
+        elif modo == 2:
+            self.tela_manual.parar()
+            tabela = diario.tabela_manual(self.tela_manual.historia)
+        else:
+            self.recado("Ainda não há voo para salvar.", True)
+            return
+        nome = ("voo_lancamento.csv", "voo_em_orbita.csv", "voo_pilotado.csv")[modo]
+        caminho = self._escolher_para_salvar("Salvar voo", nome, ".csv", "Tabela CSV (*.csv)")
+        if caminho:
+            try:
+                diario.salvar_csv(caminho, tabela, self.diario_atual())
+                self.recado(f"Voo salvo: {Path(caminho).name}")
+            except OSError:                  # por exemplo, aberto no Excel
+                self.recado("Não consegui salvar aí. Se o arquivo estiver aberto em outro "
+                            "programa, feche-o.", True)
+
+    def missao(self):
+        """Tudo o que esta digitado, nos tres modos."""
+        return dict(modo=self.paginas.currentIndex(),
+                    lancamento={k: self.valor(k) for k in self.campos},
+                    orbita=self.tela_orbita.missao(),
+                    cenario=self.tela_manual.cenario.currentText())
+
+    def salvar_missao(self):
+        caminho = self._escolher_para_salvar("Salvar missão", "missao.json", ".json",
+                                             "Missão (*.json)")
+        if caminho:
+            try:
+                diario.salvar_missao(caminho, self.missao())
+                self.recado(f"Missão salva: {Path(caminho).name}")
+            except OSError:
+                self.recado("Não consegui salvar aí. Se o arquivo estiver aberto em outro "
+                            "programa, feche-o.", True)
+
+    def abrir_missao(self):
+        caminho, _ = QFileDialog.getOpenFileName(self, "Abrir missão", self.pasta,
+                                                 "Missão (*.json)")
+        if caminho:
+            self.pasta = str(Path(caminho).parent)
+            self.carregar_missao(caminho)
+
+    def carregar_missao(self, caminho):
+        from window_manual import CENARIOS
+        from window_orbit import MAX_ESTAGIOS
+        orbita = self.tela_orbita
+        try:
+            m = diario.abrir_missao(caminho, self.missao_inicial, dict(
+                motores=sim.MOTORES, motores_orbita=orbita.motores, unidades=sim.UNIDADES,
+                destinos=[orbita.destino.itemText(i) for i in range(orbita.destino.count())],
+                cenarios=CENARIOS, max_estagios=MAX_ESTAGIOS))
+        except ValueError as erro:
+            self.recado(str(erro), True)
+            return
+        except OSError:
+            self.recado("Não consegui abrir esse arquivo.", True)
+            return
+        for chave, valor in m["lancamento"].items():
+            self.definir(chave, valor)
+        orbita.abrir_missao(m["orbita"])
+        self.tela_manual.cenario.setCurrentText(m["cenario"])
+        self.perfis.button(m["modo"]).setChecked(True)
+        self.trocar_perfil(m["modo"])
+        if m["modo"] == 0:
+            self.recado(f"Missão aberta: {Path(caminho).name}. Clique em Simular.")
 
     # ------------------------------------------------------------------ janelinhas
     def nova_janela(self, titulo, largura, altura):

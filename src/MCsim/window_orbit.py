@@ -15,6 +15,7 @@ from PyQt6.QtWidgets import (QCheckBox, QComboBox, QGridLayout, QHBoxLayout, QLi
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
 from matplotlib.figure import Figure
 
+import diario
 import lagrange
 import lunar_preciso
 import orbital
@@ -323,7 +324,8 @@ class TelaOrbita(QWidget):
         self.sim = sim
         self.motores = {n: m for n, m in sim.MOTORES.items() if m.vcisp and m.vcthr}
         self.veredito = veredito
-        self.resultado = None
+        self.resultado, self.diario = None, []
+        self.ao_mudar = lambda: None        # a janela troca: atualiza o diario
         self.agora = 0.0
         self.campos, self.curvas, self.fundo = {}, [], None
         self.estagios = []                  # um BlocoEstagio para cada
@@ -537,11 +539,12 @@ class TelaOrbita(QWidget):
         return moldura
 
     # ------------------------------------------------------------------ estagios
-    def adicionar_estagio(self):
+    def adicionar_estagio(self, iniciais=None):
         if len(self.estagios) >= MAX_ESTAGIOS:
             return
         # o novo ja vem copiando o anterior, para so ajustar o que muda
-        iniciais = self.estagios[-1].textos() if self.estagios else PADRAO_ESTAGIO
+        iniciais = iniciais or (self.estagios[-1].textos() if self.estagios
+                                else PADRAO_ESTAGIO)
         novo = BlocoEstagio(self, iniciais)
         self.pilha.insertWidget(len(self.estagios), novo)
         self.estagios.append(novo)
@@ -575,7 +578,7 @@ class TelaOrbita(QWidget):
             escolha.blockSignals(False)
         self.campos_mudaram()
 
-    def destino_mudou(self, i):
+    def arrumar_destino(self, i):
         lua, rdv, lag = i == 1, i == 2, i >= 3
         self.campos_terra.setVisible(i == 0)
         self.campos_lua.setVisible(lua)
@@ -589,20 +592,70 @@ class TelaOrbita(QWidget):
         if lag:
             self.vista_perto.setChecked(True)
         self.velocidade.setCurrentText("100000x" if lag else "20000x" if lua else "1000x")
-        self.resultado = None           # descarta o resultado do outro destino
+        self.resultado, self.diario = None, []      # descarta o do outro destino
+        self.ao_mudar()
+
+    def destino_mudou(self, i):
+        self.arrumar_destino(i)
         self.calcular()
 
     def manter_mudou(self):
-        for chave in ("intervalo", "erro"):         # so valem com as correcoes
-            self.campos[chave].setEnabled(self.manter.isChecked())
+        self.arrumar_manter()
         self.calcular()
 
+    def arrumar_manter(self):
+        for chave in ("intervalo", "erro"):         # so valem com as correcoes
+            self.campos[chave].setEnabled(self.manter.isChecked())
+
     def da_terra_mudou(self):
+        self.arrumar_da_terra()
+        self.calcular()
+
+    def arrumar_da_terra(self):
         sai = self.da_terra.isChecked()
         self.campos["saida"].setEnabled(sai)
         self.campos["viagem"].setEnabled(sai)
         self.campos["desvio"].setEnabled(not sai)   # quem viaja chega no ponto
         (self.vista_longe if sai else self.vista_perto).setChecked(True)
+
+    # ------------------------------------------------------------------ missao
+    def missao(self):
+        """Tudo o que esta digitado neste modo (vai para o arquivo de missao)."""
+        return dict(destino=self.destino.currentText(),
+                    campos={k: c.text() for k, c in self.campos.items()},
+                    precisa=self.precisa.isChecked(), manter=self.manter.isChecked(),
+                    da_terra=self.da_terra.isChecked(),
+                    estagios=[b.textos() for b in self.estagios],
+                    escolhas=[c.currentIndex() for _, c in self.linhas_queima])
+
+    def abrir_missao(self, m):
+        """Preenche tudo e calcula uma vez so, no fim."""
+        self.parar()
+        self.destino.blockSignals(True)
+        self.destino.setCurrentText(m["destino"])
+        self.destino.blockSignals(False)
+        for chave, valor in m["campos"].items():
+            self.campos[chave].setText(valor)
+        for caixa, chave in ((self.precisa, "precisa"), (self.manter, "manter"),
+                             (self.da_terra, "da_terra")):
+            caixa.setChecked(m[chave])
+        self.arrumar_manter()
+        self.arrumar_da_terra()
+        self.vista_longe.setChecked(True)
+        self.arrumar_destino(self.destino.currentIndex())
+        if self.da_terra.isChecked():
+            self.vista_longe.setChecked(True)
+        for bloco in self.estagios:
+            self.pilha.removeWidget(bloco)
+            bloco.hide()
+            bloco.deleteLater()
+        self.estagios = []
+        for textos in m["estagios"]:
+            self.adicionar_estagio(textos)
+        for (_, escolha), k in zip(self.linhas_queima, m["escolhas"]):
+            escolha.blockSignals(True)
+            escolha.setCurrentIndex(k)
+            escolha.blockSignals(False)
         self.calcular()
 
     def escolha_mudou(self, _):
@@ -677,6 +730,8 @@ class TelaOrbita(QWidget):
             return
         self.parar()
         self.resultado = r
+        self.diario = diario.da_orbita(r, avisos)
+        self.ao_mudar()
         self.aviso.setText("; ".join(sorted(set(avisos))))
         pintar(self.aviso, LARANJA)
 
