@@ -15,6 +15,7 @@ from PyQt6.QtWidgets import (QCheckBox, QComboBox, QGridLayout, QHBoxLayout, QLi
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
 from matplotlib.figure import Figure
 
+import lagrange
 import lunar_preciso
 import orbital
 import rendezvous
@@ -59,6 +60,9 @@ class MapaOrbita(QWidget):
             return
         if r.get("rdv"):
             self.desenhar_rdv(p, r, w, h)
+            return
+        if r.get("lag"):
+            self.desenhar_lagrange(p, r, w, h)
             return
         escala = (min(w, h) / 2 - 12) / max(r["r1"], r["r2"])      # px por metro
         centro = QPointF(w / 2, h / 2)
@@ -128,6 +132,63 @@ class MapaOrbita(QWidget):
         p.drawText(QPointF(8, 16), f"verde = alvo  |  distância: {texto}")
         if perto and not pontos:
             p.drawText(QPointF(8, 34), "ainda longe: clique em Chegada")
+
+    def desenhar_lagrange(self, p, r, w, h):
+        """Mapa que gira com a Lua: Terra, Lua, L1 e L2 ficam parados."""
+        d, i = r["series"], self.tela.indice()
+        perto = self.tela.vista_perto.isChecked()
+        if perto:       # o ponto no centro; o zoom abre conforme a nave se afasta
+            maior = max(max(d["dist"][:i + 1]) * 1000, 5000)
+            meia = 10 ** math.ceil(math.log10(maior))       # 10, 100, 1.000 km...
+            if maior <= meia / 2:
+                meia /= 2
+            meio_x, escala = r["x"], (min(w, h) / 2 - 20) / meia
+        else:           # da Terra ate um pouco depois de L2
+            meio_x, escala = 0.58 * r["D"], min((w - 24) / (1.36 * r["D"]),
+                                                (h - 24) / (0.5 * r["D"]))
+
+        def ponto(x, y):
+            return QPointF(w / 2 + (x - meio_x) * escala, h / 2 - y * escala)
+
+        if perto:
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.setPen(QPen(QColor("#56627a"), 1, Qt.PenStyle.DashLine))
+            for parte in (0.5, 1):
+                p.drawEllipse(ponto(r["x"], 0), meia * parte * escala, meia * parte * escala)
+        else:
+            p.setPen(Qt.PenStyle.NoPen)
+            for x, raio, cor in ((0, orbital.RAIO, "#1d4e89"), (r["D"], r["raio_lua"], "#9aa0aa")):
+                p.setBrush(QColor(cor))
+                p.drawEllipse(ponto(x, 0), max(raio * escala, 4), max(raio * escala, 4))
+            p.setPen(QColor("#8b95a8"))
+            p.drawText(ponto(0, 0) + QPointF(-4, 22), "Terra")
+            p.drawText(ponto(r["D"], 0) + QPointF(-10, 22), "Lua")
+
+        # a trilha; o desenho para de crescer longe da tela
+        pontos = [ponto(r["x"] + x, y) for x, y in zip(d["gx"][:i + 1], d["gy"][:i + 1])]
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QPen(QColor("#ffb347"), 1.5))
+        p.drawPolyline(QPolygonF(pontos))
+        # uma cruz em cada ponto de Lagrange; o escolhido fica verde
+        for nome, x in r["pontos"].items():
+            if perto and nome != r["nome"]:
+                continue
+            c = ponto(x, 0)
+            p.setPen(QPen(QColor("#7fd1a0" if nome == r["nome"] else "#8b95a8"), 2))
+            p.drawLine(c + QPointF(-5, 0), c + QPointF(5, 0))
+            p.drawLine(c + QPointF(0, -5), c + QPointF(0, 5))
+            p.drawText(c + QPointF(-7, -10), nome)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor("white"))
+        p.drawEllipse(pontos[-1], 3.5, 3.5)
+        p.setPen(QColor("#8b95a8"))
+        if perto:
+            p.drawText(QPointF(8, 16), "gira com a Lua  |  círculo maior: "
+                       + f"{meia / 1000:,.0f} km".replace(",", "."))
+            p.drawText(QPointF(8, h - 8), "< Terra     Lua >" if r["nome"] == "L1"
+                       else "< Lua e Terra")
+        else:
+            p.drawText(QPointF(8, 16), "gira com a Lua, em escala")
 
     def desenhar_lua(self, p, r, w, h):
         d, i = r["series"], self.tela.indice()
@@ -315,7 +376,7 @@ class TelaOrbita(QWidget):
                 self.botao_play = botao
         controles.addStretch()
         self.velocidade = QComboBox()
-        self.velocidade.addItems(["60x", "200x", "1000x", "5000x", "20000x"])
+        self.velocidade.addItems(["60x", "200x", "1000x", "5000x", "20000x", "100000x"])
         self.velocidade.setCurrentText("1000x")
         controles.addWidget(self.velocidade)
         corpo.addLayout(controles)
@@ -341,7 +402,7 @@ class TelaOrbita(QWidget):
         moldura, corpo = painel("MANOBRA  (órbitas circulares)")
         coluna.addWidget(moldura)
         self.destino = QComboBox()
-        self.destino.addItems(["Órbita da Terra", "Lua", "Rendezvous"])
+        self.destino.addItems(["Órbita da Terra", "Lua", "Rendezvous", "L1", "L2"])
         corpo.addLayout(linha_de(rotulo("Destino", fraco=True), self.destino))
         campos = QGridLayout()
         campos.addWidget(rotulo("Altitude (km)", fraco=True), 0, 1)
@@ -384,6 +445,23 @@ class TelaOrbita(QWidget):
         rdv.setColumnStretch(2, 1)
         self.campos_rdv.hide()
         corpo.addWidget(self.campos_rdv)
+        self.campos_lag = QWidget()
+        lag = QGridLayout(self.campos_lag)
+        lag.setContentsMargins(0, 0, 0, 0)
+        self.manter = QCheckBox("Manter posição (queimas de correção)")
+        self.manter.setChecked(True)
+        self.manter.clicked.connect(self.manter_mudou)
+        lag.addWidget(self.manter, 0, 0, 1, 2)
+        for linha, (chave, nome, padrao) in enumerate(
+                (("desvio", "Começa fora do ponto (km)", "100"),
+                 ("dias", "Duração (dias)", "60"),
+                 ("intervalo", "Corrigir a cada (dias)", "3"),
+                 ("erro", "Erro de cada queima (cm/s)", "1")), 1):
+            lag.addWidget(rotulo(nome), linha, 0)
+            lag.addWidget(self.entrada(chave, padrao), linha, 1)
+        lag.setColumnStretch(2, 1)
+        self.campos_lag.hide()
+        corpo.addWidget(self.campos_lag)
         self.destino.currentIndexChanged.connect(self.destino_mudou)
 
         # uma linha por queima: texto (clique = pular) e qual estagio acender
@@ -484,16 +562,25 @@ class TelaOrbita(QWidget):
         self.campos_mudaram()
 
     def destino_mudou(self, i):
-        lua, rdv = i == 1, i == 2
+        lua, rdv, lag = i == 1, i == 2, i >= 3
         self.campos_terra.setVisible(i == 0)
         self.campos_lua.setVisible(lua)
         self.campos_rdv.setVisible(rdv)
+        self.campos_lag.setVisible(lag)
         self.vista_longe.setText("Terra" if rdv else "Terra–Lua")
-        self.vista_perto.setText("Perto do alvo" if rdv else "Perto da Lua")
-        self.vista_longe.setVisible(lua or rdv)
-        self.vista_perto.setVisible(lua or rdv)
-        self.velocidade.setCurrentText("20000x" if lua else "1000x")
+        self.vista_perto.setText("Perto do alvo" if rdv else
+                                 f"Perto de {self.destino.currentText()}" if lag else "Perto da Lua")
+        self.vista_longe.setVisible(i > 0)
+        self.vista_perto.setVisible(i > 0)
+        if lag:
+            self.vista_perto.setChecked(True)
+        self.velocidade.setCurrentText("100000x" if lag else "20000x" if lua else "1000x")
         self.resultado = None           # descarta o resultado do outro destino
+        self.calcular()
+
+    def manter_mudou(self):
+        for chave in ("intervalo", "erro"):         # so valem com as correcoes
+            self.campos[chave].setEnabled(self.manter.isChecked())
         self.calcular()
 
     def escolha_mudou(self, _):
@@ -536,7 +623,13 @@ class TelaOrbita(QWidget):
             escolha = [c.currentIndex() - 1 if c.currentIndex() > 0 else None
                        for _, c in self.linhas_queima]
             carga = numero("carga", "Carga")
-            if self.destino.currentIndex() == 2:
+            if self.destino.currentIndex() >= 3:
+                r = lagrange.planejar(
+                    self.destino.currentText(), numero("desvio", "Desvio inicial"),
+                    numero("dias", "Duracao"), self.manter.isChecked(),
+                    numero("intervalo", "Intervalo"), numero("erro", "Erro das queimas"),
+                    estagios, carga, escolha)
+            elif self.destino.currentIndex() == 2:
                 r = rendezvous.planejar(
                     numero("minha", "Sua orbita"), numero("alvo", "Orbita do alvo"),
                     numero("fase", "Angulo do alvo"), estagios, carga, escolha)
@@ -560,12 +653,17 @@ class TelaOrbita(QWidget):
         self.aviso.setText("; ".join(sorted(set(avisos))))
         pintar(self.aviso, LARANJA)
 
-        if r["sobra"] < 0:
+        if r.get("fim"):
+            texto, cor = {"fugiu": "ESCAPOU do ponto."}.get(
+                r["fim"], f"BATEU na {r['fim']}."), VERMELHO
+        elif r.get("lag") and not r["dvs"]:
+            texto, cor = "À DERIVA: sem queimas de correção.", LARANJA
+        elif r["sobra"] < 0:
             texto, cor = f"NÃO CHEGA: faltam {-r['sobra']:.0f} m/s.", VERMELHO
         else:
             texto, cor = f"VIÁVEL: sobram {r['sobra']:.0f} m/s.", VERDE
         # queima longa demais estraga a aproximacao de queima instantanea
-        maior = max(q["duracao"] for q in r["detalhes"])
+        maior = max(q["duracao"] for q in r["detalhes"]) if r["detalhes"] else 0.0
         if maior > 0.1 * r["periodo_inicial"]:
             texto += (f"\nATENÇÃO: queima de {tempo_legivel(maior)}, longa para "
                       "a conta instantânea: o Δv real será maior.")
@@ -589,7 +687,7 @@ class TelaOrbita(QWidget):
                 continue
             q = r["detalhes"][i]
             quem = " + ".join(f"{k + 1}º" for k in q["usados"]) or "nenhum"
-            if r.get("rdv"):
+            if r.get("rdv") or r.get("lag"):
                 titulo = r["nomes"][i]
             elif r.get("lua"):
                 titulo = ("Ida (TLI)", "Captura (LOI)")[i]
@@ -611,12 +709,16 @@ class TelaOrbita(QWidget):
         self.figura.clear()
         self.curvas, self.fundo = [], None
         d = self.resultado["series"]
-        lua = self.resultado.get("lua")
-        self.divisor, unidade = (86400, "dias") if lua else (3600, "horas")
+        lua, lag = self.resultado.get("lua"), self.resultado.get("lag")
+        self.divisor, unidade = (86400, "dias") if lua or lag else (3600, "horas")
         horas = [t / self.divisor for t in d["t"]]
         eixos = self.figura.subplots(2, 2, sharex=True).flat
         paineis = (("h", "Altitude: Terra, depois Lua (km)" if lua else "Altitude (km)"), ("v", "Velocidade (m/s)"),
                    ("prop", "Propelente (t)"), ("gasto", "Δv gasto (m/s)"))
+        if lag:
+            nome = self.resultado["nome"]
+            paineis = (("dist", f"Distância até {nome} (km)"),
+                       ("v", f"Velocidade em relação a {nome} (m/s)")) + paineis[2:]
         for eixo, (chave, titulo) in zip(eixos, paineis):
             eixo.plot(horas, d[chave], color="#d5d8de")
             linha, = eixo.plot([], [], color=AZUL, animated=True)
@@ -663,6 +765,10 @@ class TelaOrbita(QWidget):
                        v=f"{d['v'][i]:.0f} m/s", inc="plano da Lua" if r.get("lua") else f"{d['inc'][i]:.1f} graus",
                        prop=f"{d['prop'][i]:.2f} t",
                        dv=f"{d['dv'][i]:.0f} m/s", est=nome_estagio(d["estagio"][i]))
+        if r.get("lag"):
+            valores["h"] = f"a {d['dist'][i]:.0f} km de {r['nome']}"
+            valores["v"] = f"{d['v'][i]:.2f} m/s do ponto"
+            valores["inc"] = "plano da Lua"
         for chave, texto in valores.items():
             self.telemetria[chave].setText(texto)
 
