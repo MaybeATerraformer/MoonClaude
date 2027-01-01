@@ -19,6 +19,13 @@ def num(valor, casas=0):
     return f"{valor:,.{casas}f}".replace(",", "_").replace(".", ",").replace("_", ".")
 
 
+def nome_evento(nome):
+    """O nome usado nas contas (sem acento) do jeito que aparece na tela."""
+    for de, para in (("Separacao", "Separação"), ("nucleo", "núcleo"), ("o estagio", "º estágio")):
+        nome = nome.replace(de, para)
+    return nome
+
+
 def _nivel(valor, aviso, alerta):
     """Quanto maior o valor, pior."""
     return ALERTA if valor > alerta else AVISO if valor > aviso else NORMAL
@@ -59,11 +66,9 @@ def do_lancamento(voo, subida, info, resolveu, sobra, avisos, mostrado):
             lista.append((t, NORMAL, "Passa de 100 km: chegou ao espaço"))
             break
 
-    for nome, texto in (("Separacao", "Separação dos boosters"),
-                        ("Corte do nucleo", "Corte do núcleo"),
-                        ("Corte final", "Corte final")):
-        if nome in marcos:
-            lista.append((marcos[nome], NORMAL, f"{texto}, {onde(marcos[nome])}"))
+    for nome, t in marcos.items():
+        texto = "Separação dos boosters" if nome == "Separacao" else nome_evento(nome)
+        lista.append((t, NORMAL, f"{texto}, {onde(t)}"))
 
     corte = marcos.get("Corte final")
     if corte is None:
@@ -241,7 +246,7 @@ def abrir_missao(caminho, padrao, opcoes):
     padrao: a missao inicial do programa. Ela diz o que pode existir e preenche o
     que faltar (um arquivo de antes de um campo novo, por exemplo).
     opcoes: {"motores", "motores_orbita", "unidades", "destinos", "cenarios",
-    "max_estagios"}.
+    "max_estagios", "max_extras"}.
     """
     ruim = ValueError("Este arquivo não é uma missão do MOONCraude.")
     try:
@@ -268,6 +273,11 @@ def abrir_missao(caminho, padrao, opcoes):
 
     m = juntar(padrao, lido, "missão")
     m["lancamento"] = juntar(padrao["lancamento"], m["lancamento"], "lançamento")
+    # os estágios do lançamento além do 2º têm os mesmos campos dele
+    modelo = {k[2:]: v for k, v in padrao["lancamento"].items() if k.startswith("s_")}
+    m["extras"] = [juntar(modelo, e, "estágios do lançamento") for e in m["extras"]]
+    if len(m["extras"]) > opcoes["max_extras"]:
+        raise ValueError("A missão tem estágios demais no lançamento.")
     m["orbita"] = o = juntar(padrao["orbita"], m["orbita"], "em órbita")
     o["campos"] = juntar(padrao["orbita"]["campos"], o["campos"], "em órbita")
     modelo = padrao["orbita"]["estagios"][0]
@@ -284,6 +294,9 @@ def abrir_missao(caminho, padrao, opcoes):
             existe(valor, opcoes["motores"], "O motor")
         elif chave.endswith("_un"):
             existe(valor, opcoes["unidades"], "A unidade")
+    for e in m["extras"]:
+        existe(e["motor"], opcoes["motores"], "O motor")
+        existe(e["un"], opcoes["unidades"], "A unidade")
     for e in o["estagios"]:
         existe(e["motor"], opcoes["motores_orbita"], "O motor")
         existe(e["un"], opcoes["unidades"], "A unidade")

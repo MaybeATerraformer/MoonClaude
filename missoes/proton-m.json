@@ -1,0 +1,94 @@
+{
+  "moonclaude": 1,
+  "modo": 0,
+  "lancamento": {
+    "perigeu": "180",
+    "apogeu": "180",
+    "carga": "22000",
+    "limite_t": "",
+    "tripulado": "0",
+    "limite_g": "8",
+    "maxq": "0",
+    "maxq_kpa": "",
+    "maxq_pot": "72",
+    "b_motor": "rd107a",
+    "b_qtd": "0",
+    "b_diam": "2.68",
+    "b_alt": "",
+    "b_cap": "",
+    "b_un": "kL",
+    "b_prop": "39.16",
+    "b_seca": "5.253",
+    "n_motor": "rd275m",
+    "n_qtd": "6",
+    "n_diam": "7.4",
+    "n_alt": "",
+    "n_cap": "",
+    "n_un": "kL",
+    "n_prop": "419.4",
+    "n_seca": "31",
+    "s_motor": "rd0210",
+    "s_qtd": "4",
+    "s_diam": "4.1",
+    "s_alt": "",
+    "s_cap": "",
+    "s_un": "kL",
+    "s_prop": "156.113",
+    "s_seca": "11.715"
+  },
+  "extras": [
+    {
+      "motor": "rd0212",
+      "qtd": "1",
+      "diam": "4.1",
+      "alt": "",
+      "cap": "",
+      "un": "kL",
+      "prop": "46.562",
+      "seca": "4.185"
+    }
+  ],
+  "orbita": {
+    "destino": "Órbita da Terra",
+    "campos": {
+      "alt1": "200",
+      "inc1": "51,6",
+      "alt2": "35786",
+      "inc2": "0",
+      "partida": "200",
+      "lunar": "100",
+      "minha": "200",
+      "alvo": "420",
+      "fase": "40",
+      "desvio": "100",
+      "dias": "60",
+      "intervalo": "3",
+      "erro": "1",
+      "saida": "200",
+      "viagem": "",
+      "carga": "3000"
+    },
+    "precisa": false,
+    "manter": true,
+    "da_terra": false,
+    "estagios": [
+      {
+        "motor": "rd0124",
+        "qtd": "1",
+        "diam": "2,66",
+        "alt": "",
+        "cap": "",
+        "un": "kL",
+        "prop": "20",
+        "seca": "2,5"
+      }
+    ],
+    "escolhas": [
+      0,
+      0,
+      0,
+      0
+    ]
+  },
+  "cenario": "Fácil: 200 m atrás"
+}

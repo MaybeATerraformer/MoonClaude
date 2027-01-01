@@ -45,10 +45,13 @@ TEXTO, FRACO, AZUL = "#1f2430", "#7a8291", "#2f6fdb"
 VERDE, LARANJA, VERMELHO = "#2e9e5b", "#b86e00", "#d64545"
 # as chaves são os nomes que o simulator usa (sem acento): não mude as chaves
 CORES_EVENTO = {"Max Q": VERMELHO, "Separacao": VERDE,
-                "Corte do nucleo": "#8a4fc9", "Corte final": TEXTO}
-NOMES_EVENTO = {"Max Q": "Max Q", "Separacao": "Separação",
-                "Corte do nucleo": "Corte do núcleo", "Corte final": "Corte final"}
-ESTAGIOS = (("b", "Boosters"), ("n", "Núcleo"), ("s", "Superior"))
+                "Corte do nucleo": "#8a4fc9", "Corte do 2o estagio": "#c2649b",
+                "Corte do 3o estagio": "#2a93a8", "Corte do 4o estagio": "#a8862a",
+                "Corte final": TEXTO}
+# blocos fixos do foguete; os que a pessoa adiciona são e3, e4...
+ESTAGIOS = (("b", "Boosters"), ("n", "Núcleo (1º estágio)"), ("s", "2º estágio"))
+
+CAMPOS_ESTAGIO = ("motor", "qtd", "diam", "alt", "cap", "un", "prop", "seca")
 
 # QSS é o "CSS do Qt": a aparência fica toda junta aqui
 ESTILO = f"""
@@ -225,47 +228,51 @@ class Mapa(QWidget):
         """Foguete simples: boosters somem na separação, chama segue o motor."""
         j = self.janela
         voo = j.voo
-        eventos = {nome: t for nome, t in j.marcos} if j.dados else {}
         t = j.agora if j.dados else 0.0
-        tem_booster = len(voo.estagios) == 3
-        separou = tem_booster and t >= eventos.get("Separacao", math.inf)
-        sem_nucleo = t >= eventos.get("Corte do nucleo", math.inf)
-        cortou = t >= eventos.get("Corte final", math.inf)
+        fase = int(j.dados["fase"][j.indice()]) if j.dados else 1
+        ligados = voo.fases[fase - 1].ligados if j.dados and t > 0 else ()
+        # a 1ª fase com dois ligados é a dos boosters, que são o estágio 0
+        tem_booster = len(voo.fases[0].ligados) == 2
+        presos = voo.presos(fase)
+        juntos = tem_booster and 0 in presos
+        pilha = [i for i in presos if not (tem_booster and i == 0)]      # de baixo para cima
+        nucleo = 1 if tem_booster else 0
         qtd_texto = j.valor("b_qtd")
         if tem_booster and qtd_texto.isdigit() and 6 <= int(qtd_texto) <= 40:
-            self._vulkan(p, w, h, int(qtd_texto), t, separou, sem_nucleo, cortou)
+            self._vulkan(p, w, h, int(qtd_texto), juntos, pilha, nucleo, ligados)
             return
-        u, cx, base = h / 12, w / 2, h - h / 6        # u = unidade do desenho
+        # mais de dois estágios: desenha menor, para caber
+        a_mais = len(voo.estagios) - nucleo - 2
+        u, cx, base = h / (12 + 2.1 * a_mais), w / 2, h - h / 6    # u = unidade do desenho
 
         def poligono(cor, *pontos):
             self._poligono(p, [(cx + px * u, base - py * u) for px, py in pontos], cor)
 
         def chama(x, y):
-            if j.dados and t > 0:
-                poligono("#ffd23f", (x - 0.25, y), (x + 0.25, y), (x, y - 1.3))
+            poligono("#ffd23f", (x - 0.25, y), (x + 0.25, y), (x, y - 1.3))
 
-        topo = 0.0                                     # base do superior
-        if not sem_nucleo:
-            poligono("#d9dde5", (-0.45, 0), (0.45, 0), (0.45, 5), (-0.45, 5))
-            chama(0, 0)
-            topo = 5.1
-        base_sup = topo if not sem_nucleo else 2.5
-        poligono("#9aa3b2", (-0.4, base_sup), (0.4, base_sup),
-                 (0.4, base_sup + 2), (-0.4, base_sup + 2))
-        poligono("#ffffff", (-0.4, base_sup + 2), (0.4, base_sup + 2), (0, base_sup + 3.2))
-        if sem_nucleo and not cortou:
-            chama(0, base_sup)
-        if tem_booster and not separou:
+        y = 0.0 if nucleo in pilha else 2.5            # sem o núcleo, flutua
+        for i in pilha:
+            meia, alto = (0.45, 5) if i == nucleo else (0.4, 2)
+            poligono("#d9dde5" if (i - nucleo) % 2 == 0 else "#9aa3b2",
+                     (-meia, y), (meia, y), (meia, y + alto), (-meia, y + alto))
+            if i in ligados:
+                chama(0, y)
+            y += alto + 0.1
+        y -= 0.1
+        poligono("#ffffff", (-0.4, y), (0.4, y), (0, y + 1.2))              # ponta
+        if juntos:
             for x in (-0.85, 0.85):                    # desenha 2 (um de cada lado)
                 poligono("#e8833a", (x - 0.33, 0), (x + 0.33, 0), (x, 3.6))
-                chama(x, 0)
+                if 0 in ligados:
+                    chama(x, 0)
         if tem_booster:
-            self._texto(p, 8, 12, "boosters soltos" if separou
-                        else f"{qtd_texto} boosters")
+            self._texto(p, 8, 12, f"{qtd_texto} boosters" if juntos else "boosters soltos")
 
-    def _vulkan(self, p, w, h, qtd, t, separou, sem_nucleo, cortou):
+    def _vulkan(self, p, w, h, qtd, juntos, pilha, nucleo, ligados):
         """Silhueta do Energia-Vulkan: usada quando há 6 boosters ou mais."""
-        u, cx, base = h / 12.6, w / 2, h - h / 6
+        a_mais = len(self.janela.voo.estagios) - nucleo - 2
+        u, cx, base = h / (12.6 + 1.2 * a_mais), w / 2, h - h / 6
 
         def poligono(cor, *pontos):
             self._poligono(p, [(cx + px * u, base - py * u) for px, py in pontos],
@@ -276,38 +283,43 @@ class Mapa(QWidget):
                      (x + meia_largura, alto), (x - meia_largura, alto))
 
         def chama(x, y):
-            if self.janela.dados and t > 0 and not cortou:
-                poligono("#ffd23f", (x - 0.18, y), (x + 0.18, y), (x, y - 1.2))
+            poligono("#ffd23f", (x - 0.18, y), (x + 0.18, y), (x, y - 1.2))
 
         def booster(angulo):
             x = 0.95 * math.sin(angulo)               # posição vista de frente
             cor = "#e4e7ee" if math.cos(angulo) > 0.3 else "#aab1bf"   # sombra atrás
-            chama(x, 0)
+            if 0 in ligados:
+                chama(x, 0)
             caixa(cor, x, 0.2, 0, 4.4)
             poligono(cor, (x - 0.2, 4.4), (x + 0.2, 4.4), (x, 5.1))    # ponta
             caixa("#5b6478", x, 0.2, 1.0, 1.15)                        # anel
 
         # os boosters ficam em um círculo em volta do núcleo
         angulos = sorted((2 * math.pi * k / qtd for k in range(qtd)), key=math.cos)
-        juntos = not separou
         if juntos:
             for a in angulos:                         # primeiro os de trás
                 if math.cos(a) < 0:
                     booster(a)
-        if not sem_nucleo:
-            chama(-0.25, 0)
-            chama(0.25, 0)
+        if nucleo in pilha:
+            if nucleo in ligados:
+                chama(-0.25, 0)
+                chama(0.25, 0)
             caixa("#f4f5f8", 0, 0.55, 0, 6.2)                          # núcleo
         if juntos:
             for a in angulos:
                 if math.cos(a) >= 0:
                     booster(a)
 
-        y = 6.2 if not sem_nucleo else 2.5            # o topo desce sem o núcleo
-        if sem_nucleo:
-            chama(0, y)
-        caixa("#2b303b", 0, 0.55, y, y + 0.35)                         # faixa preta
-        caixa("#f4f5f8", 0, 0.55, y + 0.35, y + 1.2)                   # superior
+        y = 6.2 if nucleo in pilha else 2.5           # o topo desce sem o núcleo
+        for i in pilha:
+            if i == nucleo:
+                continue
+            if i in ligados:
+                chama(0, y)
+            caixa("#2b303b", 0, 0.55, y, y + 0.35)                     # faixa preta
+            caixa("#f4f5f8", 0, 0.55, y + 0.35, y + 1.2)               # estágio de cima
+            y += 1.2
+        y -= 1.2
         caixa("#2b303b", 0, 0.55, y + 1.2, y + 1.5)
         caixa("#ffffff", 0, 0.65, y + 1.5, y + 2.9)                    # coifa
         poligono("#ffffff", (-0.65, y + 2.9), (0.65, y + 2.9), (0.12, y + 3.7),
@@ -393,13 +405,8 @@ class Janela(QMainWindow):
                        limite_t="")
         for chave, valor in padroes.items():
             self.definir(chave, valor)
-        for chave, peca in self.campos.items():
-            if isinstance(peca, QLineEdit):
-                peca.textChanged.connect(self.campos_mudaram)
-            elif isinstance(peca, QComboBox):
-                peca.currentTextChanged.connect(self.campos_mudaram)
-            else:
-                peca.toggled.connect(self.campos_mudaram)
+        for peca in self.campos.values():
+            self._ouvir(peca)
         for pref, _ in ESTAGIOS:
             self.atualizar_leitura(pref)
         self.missao_inicial = self.missao()     # completa arquivos com campo faltando
@@ -622,15 +629,17 @@ class Janela(QMainWindow):
         moldura.setFixedWidth(300)
 
         self.secoes, self.leituras = {}, {}
+        self.pilha = QVBoxLayout()
+        corpo.addLayout(self.pilha)
         for pref, titulo in ESTAGIOS:
-            cabecalho = QPushButton()
-            cabecalho.setObjectName("secao")
-            cabecalho.clicked.connect(lambda _, p=pref: self.abrir_secao(p))
-            conteudo = self._campos_do_estagio(pref)
-            corpo.addWidget(cabecalho)
-            corpo.addWidget(conteudo)
-            self.secoes[pref] = (titulo, cabecalho, conteudo)
+            self._criar_secao(pref, titulo)
         self.abrir_secao("b")
+        self.botao_mais = QPushButton("+ Adicionar estágio")
+        self.botao_mais.clicked.connect(lambda: self.adicionar_estagio())
+        self.botao_menos = QPushButton("Remover o último")
+        self.botao_menos.clicked.connect(lambda: self.remover_estagio())
+        self.botao_menos.setEnabled(False)          # dois estágios é o mínimo
+        corpo.addLayout(linha_de(self.botao_mais, self.botao_menos))
 
         corpo.addStretch()                             # empurra o resto para baixo
         self.aviso = rotulo("", fraco=True)
@@ -646,6 +655,69 @@ class Janela(QMainWindow):
         self.botao_simular.clicked.connect(lambda: self.confirmar())
         corpo.addWidget(self.botao_simular)
         return moldura
+
+    def _criar_secao(self, pref, titulo):
+        cabecalho = QPushButton()
+        cabecalho.setObjectName("secao")
+        cabecalho.clicked.connect(lambda _, p=pref: self.abrir_secao(p))
+        conteudo = self._campos_do_estagio(pref)
+        self.pilha.addWidget(cabecalho)
+        self.pilha.addWidget(conteudo)
+        self.secoes[pref] = (titulo, cabecalho, conteudo)
+
+    def partes(self):
+        """(prefixo dos campos, nome) de cada bloco do foguete, de baixo para cima."""
+        return [(pref, titulo) for pref, (titulo, _, _) in self.secoes.items()]
+
+    def extras(self):
+        """O que está digitado nos estágios além do 2º."""
+        return [{k: self.valor(f"{p}_{k}") for k in CAMPOS_ESTAGIO}
+                for p, _ in self.partes()[len(ESTAGIOS):]]
+
+    def adicionar_estagio(self, textos=None):
+        """Põe mais um estágio no topo. Sem textos, copia o que estava lá."""
+        anterior = self.partes()[-1][0]
+        textos = textos or {k: self.valor(f"{anterior}_{k}") for k in CAMPOS_ESTAGIO}
+        numero = len(self.secoes)                   # os boosters não contam
+        pref = f"e{numero}"
+        self._criar_secao(pref, f"{numero}º estágio")
+        for k, valor in textos.items():
+            self.definir(f"{pref}_{k}", valor)
+            self._ouvir(self.campos[f"{pref}_{k}"])
+        self.abrir_secao(pref)
+        self._estagios_mudaram()
+
+    def remover_estagio(self):
+        pref = self.partes()[-1][0]
+        _, cabecalho, conteudo = self.secoes.pop(pref)
+        del self.leituras[pref]
+        for k in CAMPOS_ESTAGIO:
+            del self.campos[f"{pref}_{k}"]
+        for peca in (cabecalho, conteudo):
+            self.pilha.removeWidget(peca)
+            peca.hide()
+            peca.deleteLater()
+        self.abrir_secao(self.partes()[-1][0])
+        self._estagios_mudaram()
+
+    def trocar_extras(self, lista):
+        """Deixa os estágios além do 2º iguais aos da lista de textos."""
+        while len(self.secoes) > len(ESTAGIOS):
+            self.remover_estagio()
+        for textos in lista:
+            self.adicionar_estagio(textos)
+
+    def _estagios_mudaram(self):
+        em_linha = len(self.secoes) - 1
+        self.botao_mais.setEnabled(em_linha < sim.MAX_EM_LINHA)
+        self.botao_menos.setEnabled(em_linha > 2)
+        self.campos_mudaram()
+
+    def _ouvir(self, peca):
+        """Avisa quando o campo mudar."""
+        sinal = (peca.textChanged if isinstance(peca, QLineEdit) else
+                 peca.currentTextChanged if isinstance(peca, QComboBox) else peca.toggled)
+        sinal.connect(self.campos_mudaram)
 
     def _campos_do_estagio(self, pref):
         quadro = QWidget()
@@ -693,7 +765,7 @@ class Janela(QMainWindow):
         self.leituras[pref].setText(sim.texto_do_tanque(campos))
 
     def campos_mudaram(self, *_):
-        for pref, _nome in ESTAGIOS:
+        for pref, _nome in self.partes():
             self.atualizar_leitura(pref)
         if self.vista() == "foguete":
             self.mapa.update()
@@ -705,6 +777,7 @@ class Janela(QMainWindow):
         pintar(self.aviso, cor)
 
     def restaurar(self):
+        self.trocar_extras([])
         for chave, valor in sim.SOYUZ.items():
             self.definir(chave, valor)
         for chave, valor in (("perigeu", "200"), ("apogeu", "200"), ("carga", "7200"),
@@ -778,7 +851,11 @@ class Janela(QMainWindow):
         """Coloca um voo novo na tela."""
         self.dados, self.relatorio, self.voo = dados, texto, sim.VOO
         # guarda as quantidades deste voo (os campos podem mudar depois)
-        self.qtd = {p: self.valor(f"{p}_qtd") for p, _ in ESTAGIOS}
+        # cada estágio do voo, de baixo para cima: (quantos motores, nome)
+        partes = self.partes()
+        if len(self.voo.fases[0].ligados) == 1:         # voou sem boosters
+            partes = partes[1:]
+        self.nomes_voo = [(self.valor(f"{p}_qtd"), nome.split(" (")[0]) for p, nome in partes]
         # a cor de cada evento agora vem de CORES_EVENTO (igual na legenda)
         self.marcos = sorted(((n, t) for n, t, _ in marcos), key=lambda m: m[1])
         cor = {"green": VERDE, "darkorange": LARANJA, "red": VERMELHO}[cor]
@@ -813,7 +890,8 @@ class Janela(QMainWindow):
             corpo.addWidget(bola)
             corpo.addWidget(nome_ev, 1)
             linha.setMinimumSize(170, 18)
-            self.lista_eventos.addWidget(linha, i % 2, i // 2)
+            por_linha = (len(self.marcos) + 1) // 2        # sempre em duas linhas
+            self.lista_eventos.addWidget(linha, i // por_linha, i % por_linha)
             self.linhas_evento.append((linha, nome, t))
 
         self.barra_tempo.setMaximum(round(dados["t"][-1] * 10))
@@ -900,7 +978,7 @@ class Janela(QMainWindow):
             passou = self.agora >= instante - 1e-6
             bola, texto = linha.findChildren(QLabel)
             bola.setText("●" if passou else "○")
-            texto.setText(f"{NOMES_EVENTO[nome]}  {instante:.0f} s")
+            texto.setText(f"{diario.nome_evento(nome)}  {instante:.0f} s")
             pintar(texto, TEXTO if passou else FRACO)
 
         # gráficos (blitting: repõe o fundo e pinta só as linhas)
@@ -919,13 +997,11 @@ class Janela(QMainWindow):
     def mostrar_motores(self):
         """Escreve quais motores estão queimando no instante atual."""
         voo = self.voo
-        # os três blocos da tela, de baixo para cima (sem boosters, são dois)
-        partes = ESTAGIOS[-len(voo.estagios):]
         fase = voo.fases[int(self.dados["fase"][self.indice()]) - 1]
-        acesos = [(partes[i][1], partes[i][0], voo.estagios[i]) for i in fase.ligados]
         u = self.dados["pot"][self.indice()]
-        linhas = [f"{nome}: {self.qtd[p]}x {e.motor.upper()} {max(u, e.minimo):.0%}"
-                  for nome, p, e in acesos]
+        linhas = [f"{self.nomes_voo[i][1]}: {self.nomes_voo[i][0]}x "
+                  f"{voo.estagios[i].motor.upper()} {max(u, voo.estagios[i].minimo):.0%}"
+                  for i in fase.ligados]
         self.motores_acesos.setText(
             "\n".join(["QUEIMANDO AGORA"] + (linhas or ["motores desligados"])))
         pintar(self.motores_acesos, AZUL if linhas else FRACO)
@@ -1068,7 +1144,10 @@ class Janela(QMainWindow):
     def missao(self):
         """Tudo o que esta digitado, nos tres modos."""
         return dict(modo=self.paginas.currentIndex(),
-                    lancamento={k: self.valor(k) for k in self.campos},
+                    # os campos dos estágios a mais têm número no nome: vão à parte
+                    lancamento={k: self.valor(k) for k in self.campos
+                                if not k.startswith(tuple(sim.extras_em(self.campos)))},
+                    extras=self.extras(),
                     orbita=self.tela_orbita.missao(),
                     cenario=self.tela_manual.cenario.currentText())
 
@@ -1098,7 +1177,8 @@ class Janela(QMainWindow):
             m = diario.abrir_missao(caminho, self.missao_inicial, dict(
                 motores=sim.MOTORES, motores_orbita=orbita.motores, unidades=sim.UNIDADES,
                 destinos=[orbita.destino.itemText(i) for i in range(orbita.destino.count())],
-                cenarios=CENARIOS, max_estagios=MAX_ESTAGIOS))
+                cenarios=CENARIOS, max_estagios=MAX_ESTAGIOS,
+                max_extras=sim.MAX_EM_LINHA - 2))
         except ValueError as erro:
             self.recado(str(erro), True)
             return
@@ -1107,6 +1187,7 @@ class Janela(QMainWindow):
             return
         for chave, valor in m["lancamento"].items():
             self.definir(chave, valor)
+        self.trocar_extras(m["extras"])
         orbita.abrir_missao(m["orbita"])
         self.tela_manual.cenario.setCurrentText(m["cenario"])
         self.perfis.button(m["modo"]).setChecked(True)

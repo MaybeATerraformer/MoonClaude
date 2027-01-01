@@ -148,7 +148,9 @@ def fases_do_foguete(estagios, areas, t_separacao=None):
         e, ultimo = estagios[i], i == len(estagios) - 1
         fases.append(Fase((i,), areas[len(fases)], relogio=i, ate=e.propelente / e.consumo,
                           solta=() if ultimo else (i,),
-                          evento="Corte final" if ultimo else "Corte do nucleo",
+                          evento="Corte final" if ultimo else
+                          "Corte do nucleo" if i == primeiro else
+                          f"Corte do {i - primeiro + 1}o estagio",
                           corta=True))
     return tuple(fases) + (Fase((), areas[len(fases)]),)
 

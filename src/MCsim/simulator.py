@@ -51,6 +51,7 @@ POTENCIA_MINIMA = {
     "rd0120": 0.45,    # fplib.org/partners/mwade/engines/rd0120.htm (Astronautix)
 }
 
+MAX_EM_LINHA = 5             # estagios um em cima do outro, sem contar os boosters
 UNIDADES = {"L": 0.001, "kL": 1.0, "ML": 1000.0}     # quantos m^3 vale cada uma
 DOMO = 0.08                  # altura de cada domo / altura do tanque
 PAREDE = 0.0035              # espessura da parede do tanque, m (3 a 4 mm)
@@ -157,8 +158,17 @@ def montar_estagio(nome_estagio, campos, motores_qtd, tanques, do_solo, avisos):
 GUIA_SOYUZ = (5.2810, 0.814305, -0.0019436)
 
 
+def extras_em(campos):
+    """Os prefixos dos estagios alem do 2o que existem nos campos: e3, e4..."""
+    return [f"e{i}" for i in range(3, MAX_EM_LINHA + 1) if f"e{i}_motor" in campos]
+
+
 def montar_foguete(campos, carga, perigeu=200.0, apogeu=200.0):
-    """Le os campos, monta os tres estagios e confere se o foguete faz sentido."""
+    """Le os campos, monta os estagios e confere se o foguete faz sentido.
+
+    Os campos comecam com b (boosters), n (nucleo), s (2o estagio) e, se houver
+    mais, e3, e4... (3o estagio, 4o...).
+    """
     global VOO, NOME
     avisos = []
     def inteiro(chave, minimo):
@@ -187,11 +197,13 @@ def montar_foguete(campos, carga, perigeu=200.0, apogeu=200.0):
     nucleo = montar_estagio("Nucleo", parte("n"), inteiro("n_qtd", 1), 1, True, avisos)
     booster = (montar_estagio("Boosters", parte("b"), nb, nb, True, avisos)
                if nb else None)
-    superior = montar_estagio("Superior", parte("s"), inteiro("s_qtd", 1), 1,
-                              False, avisos)
+    prefixos = ["s"] + extras_em(campos)
+    superiores = [montar_estagio(f"{i}o estagio", parte(pref), inteiro(f"{pref}_qtd", 1), 1,
+                                 False, avisos) for i, pref in enumerate(prefixos, 2)]
 
     queima_nucleo = nucleo.propelente / nucleo.consumo
-    soyuz = all(campos[k].strip().lower() == v.lower() for k, v in SOYUZ.items())
+    soyuz = (len(superiores) == 1
+             and all(campos[k].strip().lower() == v.lower() for k, v in SOYUZ.items()))
     if booster:
         t_sep = 118.0 if soyuz else booster.propelente / booster.consumo
         if t_sep >= queima_nucleo:
@@ -208,7 +220,7 @@ def montar_foguete(campos, carga, perigeu=200.0, apogeu=200.0):
         raise ValueError(f"{quem} so {int(tempo)} s (precisa passar de {minimo:.0f} s): "
                          "confira propelente, altura ou capacidade.")
 
-    estagios = ([booster] if booster else []) + [nucleo, superior]      # de baixo para cima
+    estagios = ([booster] if booster else []) + [nucleo] + superiores   # de baixo para cima
     massa = sum(e.cheio for e in estagios) + carga
     empuxo = nucleo.emp_nm + (booster.emp_nm if booster else 0)
     twr = empuxo / (massa * G0)
@@ -216,18 +228,21 @@ def montar_foguete(campos, carga, perigeu=200.0, apogeu=200.0):
         raise ValueError(f"REPROVADO: TWR na decolagem {twr:.2f} (minimo 1,1).")
 
     # area frontal de cada fase: a cada separacao sobra so o que continua voando.
-    # Vale o mais largo entre o nucleo e o superior, que fica em cima dele.
-    # Sem o diametro do superior, usa o do nucleo.
+    # Vale o mais largo entre o de baixo e os que ficam em cima dele.
+    # Sem o diametro de um estagio, usa o do nucleo.
     def circulo(d):
         return math.pi / 4 * d**2
 
-    d_sup = diametro("s_diam") if campos["s_diam"].strip() else diametro("n_diam")
-    a_superior = circulo(d_sup)
-    a_nucleo = max(circulo(diametro("n_diam")), a_superior)
-    a_boosters = nb * circulo(diametro("b_diam")) if nb else 0
-    fim = queima_nucleo + superior.propelente / superior.consumo
+    circulos = [circulo(diametro("n_diam"))]
+    for pref in prefixos:
+        tem = campos[f"{pref}_diam"].strip()
+        circulos.append(circulo(diametro(f"{pref}_diam" if tem else "n_diam")))
+    areas = [max(circulos[i:]) for i in range(len(circulos))]
+    if booster:
+        areas.insert(0, areas[0] + nb * circulo(diametro("b_diam")))
+    areas.append(areas[-1])                         # motores desligados
+    fim = queima_nucleo + sum(e.propelente / e.consumo for e in superiores)
     angulo, guia_a, guia_b = GUIA_SOYUZ            # ponto de partida do ajuste
-    areas = ([a_nucleo + a_boosters] if booster else []) + [a_nucleo, a_superior, a_superior]
     VOO = physics.Voo(estagios=tuple(estagios),
                       fases=physics.fases_do_foguete(estagios, areas,
                                                      t_sep if booster else None),
@@ -284,9 +299,8 @@ def eventos(d, info):
     lista = []
     if i < len(d["t"]) - 1:
         lista.append(("Max Q", d["t"][i], "red"))
-    cores = {"Separacao": "green", "Corte do nucleo": "purple",
-             "Corte final": "black"}
-    lista += [(nome, t, cores[nome]) for nome, t in info["marcos"].items()]
+    cores = {"Separacao": "green", "Corte final": "black"}
+    lista += [(nome, t, cores.get(nome, "purple")) for nome, t in info["marcos"].items()]
     return lista
 
 
