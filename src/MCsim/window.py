@@ -453,6 +453,7 @@ class Janela(QMainWindow):
         self.acao_abrir = menu.addAction("Abrir missão...", self.abrir_missao)
         menu.addAction("Salvar missão...", self.salvar_missao)
         menu.addSeparator()
+        menu.addAction("Pilotar um rendezvous", lambda: self.perfis.button(2).click())
         menu.addAction("Motores da PySpace", self.janela_motores)
         menu.addAction("Verificação do voo", self.janela_verificacao)
         menu.addAction("Sobre o modelo", self.janela_sobre)
@@ -474,6 +475,7 @@ class Janela(QMainWindow):
             botao.setChecked(i == 0)
             self.perfis.addButton(botao, i)
             linha.addWidget(botao)
+            botao.setVisible(i < 2)                    # o Pilotar se abre pelo menu
         self.perfis.idClicked.connect(self.trocar_perfil)
         # valem para o modo que estiver aberto
         for texto, acao in (("Diário", self.janela_do_diario),
@@ -1171,6 +1173,7 @@ class Janela(QMainWindow):
 
     def carregar_missao(self, caminho):
         from window_manual import CENARIOS
+        from rendezvous import CRITERIOS
         from window_orbit import MAX_ESTAGIOS
         orbita = self.tela_orbita
         try:
@@ -1178,7 +1181,7 @@ class Janela(QMainWindow):
                 motores=sim.MOTORES, motores_orbita=orbita.motores, unidades=sim.UNIDADES,
                 destinos=[orbita.destino.itemText(i) for i in range(orbita.destino.count())],
                 cenarios=CENARIOS, max_estagios=MAX_ESTAGIOS,
-                max_extras=sim.MAX_EM_LINHA - 2))
+                max_extras=sim.MAX_EM_LINHA - 2, criterios=CRITERIOS))
         except ValueError as erro:
             self.recado(str(erro), True)
             return

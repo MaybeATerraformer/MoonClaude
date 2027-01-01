@@ -7,10 +7,12 @@ import math
 from bisect import bisect_right
 from time import perf_counter
 
-from PyQt6.QtCore import QPointF, Qt, QTimer
-from PyQt6.QtGui import QColor, QFontDatabase, QPainter, QPen, QPolygonF
+import numpy as np
+from PyQt6.QtCore import QPointF, QRectF, Qt, QTimer
+from PyQt6.QtGui import QColor, QFontDatabase, QImage, QPainter, QPen, QPolygonF
 from PyQt6.QtWidgets import (QCheckBox, QComboBox, QGridLayout, QHBoxLayout, QLineEdit,
-                             QPushButton, QRadioButton, QScrollArea, QSlider, QVBoxLayout, QWidget)
+                             QPushButton, QRadioButton, QScrollArea, QSlider, QToolTip, QVBoxLayout,
+                             QWidget)
 
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
 from matplotlib.figure import Figure
@@ -46,6 +48,12 @@ class MapaOrbita(QWidget):
         super().__init__()
         self.tela = tela
         self.setMinimumHeight(110)
+        self.setMouseTracking(True)         # para mostrar o valor embaixo do mouse
+        self.imagem = (None, None)          # (mapa de rotas, desenho dele)
+
+    def mostra_rotas(self):
+        r = self.tela.resultado
+        return bool(r and r.get("rdv") and self.tela.vista_rotas.isChecked())
 
     def paintEvent(self, _):
         p = QPainter(self)
@@ -58,6 +66,9 @@ class MapaOrbita(QWidget):
             return
         if r.get("lua"):
             self.desenhar_lua(p, r, w, h)
+            return
+        if self.mostra_rotas():
+            self.desenhar_rotas(p, r, w, h)
             return
         if r.get("rdv"):
             self.desenhar_rdv(p, r, w, h)
@@ -103,7 +114,7 @@ class MapaOrbita(QWidget):
                       if dist < 1500]
             alvo = QPointF(w / 2, h / 2)
         else:
-            escala = (min(w, h) / 2 - 12) / max(r["r1"], r["r2"])
+            escala = (min(w, h) / 2 - 12) / r["raio_max"]
 
             def ponto(x, y):
                 return QPointF(w / 2 + x * escala, h / 2 - y * escala)
@@ -112,9 +123,9 @@ class MapaOrbita(QWidget):
             p.setBrush(QColor("#1d4e89"))
             p.drawEllipse(ponto(0, 0), orbital.RAIO * escala, orbital.RAIO * escala)
             p.setBrush(Qt.BrushStyle.NoBrush)
-            for raio, cor in ((r["r1"], "#7fd1a0"), (r["r2"], "#c59bf0")):
+            for orbita, cor in zip(r["orbitas"], ("#56627a", "#7fd1a0")):   # nave, alvo
                 p.setPen(QPen(QColor(cor), 1, Qt.PenStyle.DashLine))
-                p.drawEllipse(ponto(0, 0), raio * escala, raio * escala)
+                p.drawPolyline(QPolygonF([ponto(*xy) for xy in orbita]))
             pontos = [ponto(x, y) for x, y in zip(d["px"][:i + 1], d["py"][:i + 1])]
             pontos = pontos[-400:]          # so o trecho recente, para nao virar borrao
             alvo = ponto(d["ax"][i], d["ay"][i])
@@ -133,6 +144,115 @@ class MapaOrbita(QWidget):
         p.drawText(QPointF(8, 16), f"verde = alvo  |  distância: {texto}")
         if perto and not pontos:
             p.drawText(QPointF(8, 34), "ainda longe: clique em Chegada")
+
+    # ---- mapa de rotas: espera (para a direita) x viagem (para cima), cor = delta-v ----
+    def area_rotas(self):
+        return QRectF(44, 46, max(self.width() - 58, 10), max(self.height() - 84, 10))
+
+    def rota_em(self, pos):
+        """(saida s, viagem s, delta-v) no ponto da tela, ou None fora do mapa."""
+        area, m = self.area_rotas(), self.tela.resultado["mapa"]
+        fx = (pos.x() - area.left()) / area.width()
+        fy = (area.bottom() - pos.y()) / area.height()
+        if not (0 <= fx <= 1 and 0 <= fy <= 1):
+            return None
+        i, j = round(fx * (len(m["esperas"]) - 1)), round(fy * (len(m["viagens"]) - 1))
+        return float(m["esperas"][i]), float(m["viagens"][j]), float(m["dv"][j, i])
+
+    def mouseMoveEvent(self, evento):
+        rota = self.rota_em(evento.position()) if self.mostra_rotas() else None
+        if rota is None:
+            QToolTip.hideText()
+            return
+        custo = f"{rota[2]:.0f} m/s" if np.isfinite(rota[2]) else "sem rota segura"
+        QToolTip.showText(evento.globalPosition().toPoint(),
+                          f"{custo}\nespera {rendezvous.tempo(rota[0])}\n"
+                          f"viagem {rendezvous.tempo(rota[1])}", self)
+
+    def mousePressEvent(self, evento):
+        rota = self.rota_em(evento.position()) if self.mostra_rotas() else None
+        if rota and np.isfinite(rota[2]):
+            self.tela.escolher_ponto(rota[0], rota[1])
+
+    def desenhar_rotas(self, p, r, w, h):
+        m, area = r["mapa"], self.area_rotas()
+        dv = m["dv"]
+        bons = dv[np.isfinite(dv)]
+        cinza, claro = QColor("#8b95a8"), QColor("#d5dbe6")
+        if not bons.size:
+            p.setPen(cinza)
+            p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "Nenhuma rota segura")
+            return
+        minimo = float(bons.min())
+        # as cores param em 10x o minimo: dali para cima nenhuma rota interessa
+        maximo = max(min(float(bons.max()), 10 * minimo), 1.01 * minimo)
+        # uma cor so, do claro (barato) ao quase fundo (caro), em escala logaritmica
+        rampa = np.array([[0xcd, 0xe2, 0xfb], [0x5a, 0x9b, 0xe6], [0x1c, 0x3a, 0x66]], float)
+        if self.imagem[0] is not dv:
+            with np.errstate(divide="ignore", invalid="ignore"):
+                f = np.clip(np.log(dv / minimo) / np.log(maximo / minimo), 0, 1)
+            f = np.where(np.isfinite(dv), f, 1)
+            cores = np.stack([np.interp(f, (0, 0.5, 1), rampa[:, c]) for c in range(3)], -1)
+            cores[~np.isfinite(dv)] = (0x0f, 0x16, 0x26)        # sem rota: cor do fundo
+            cores = np.ascontiguousarray(cores[::-1].astype(np.uint8))
+            alto, largo = dv.shape
+            figura = QImage(cores.data, largo, alto, 3 * largo, QImage.Format.Format_RGB888)
+            self.imagem = (dv, figura.copy())                   # copia: a memoria e do numpy
+        p.drawImage(area, self.imagem[1])
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QPen(QColor("#26324c")))
+        p.drawRect(area)
+
+        # escala de cores
+        p.setPen(cinza)
+        p.drawText(QPointF(8, 16), "Δv da rota (claro = barato). Clique para escolher.")
+        barra = QRectF(area.left() + 62, 24, area.width() - 150, 8)
+        for k in range(int(barra.width())):
+            cor = [int(np.interp(k / barra.width(), (0, 0.5, 1), rampa[:, c])) for c in range(3)]
+            p.fillRect(QRectF(barra.left() + k, barra.top(), 1.5, 8), QColor(*cor))
+        p.drawText(QPointF(area.left(), 33), f"{minimo:.0f} m/s")
+        p.drawText(QPointF(barra.right() + 6, 33), f"{maximo:.0f} ou mais")
+
+        # eixos
+        horas, minutos = m["esperas"][-1] / 3600, m["viagens"][-1] / 60
+        for k in range(5):
+            x, y = area.left() + area.width() * k / 4, area.bottom() - area.height() * k / 4
+            valor = horas * k / 4
+            texto = f"{valor:.0f}" if horas >= 20 else f"{valor:.1f}".replace(".", ",")
+            largura = p.fontMetrics().horizontalAdvance(texto)
+            p.drawText(QPointF(min(x - largura / 2, w - largura - 2), area.bottom() + 15), texto)
+            if k:
+                y_min = (m["viagens"][0] / 60 + (minutos - m["viagens"][0] / 60) * k / 4)
+                texto = f"{y_min:.0f}"
+                p.drawText(QPointF(38 - p.fontMetrics().horizontalAdvance(texto), y + 4), texto)
+        p.drawText(QPointF(area.left(), h - 6), "espera antes de sair (horas)")
+        p.save()
+        p.translate(11, area.bottom() - 4)
+        p.rotate(-90)
+        p.drawText(QPointF(0, 0), "viagem (min)")
+        p.restore()
+
+        # a rota escolhida (anel cheio) e as sugeridas (pontos numerados)
+        def lugar(saida, viagem):
+            fy = (viagem - m["viagens"][0]) / (m["viagens"][-1] - m["viagens"][0])
+            return QPointF(area.left() + area.width() * saida / m["esperas"][-1],
+                           area.bottom() - area.height() * fy)
+
+        for n, rota in enumerate(r["opcoes"].values(), 1):
+            if rota:
+                c = lugar(*rota[:2])
+                p.setPen(QPen(QColor("#0f1626"), 2))
+                p.setBrush(QColor("#ffb347"))
+                p.drawEllipse(c, 5, 5)
+                # o numero foge da borda e do vizinho
+                lado = -16 if c.x() > area.right() - 20 else 8
+                p.setPen(claro)
+                p.drawText(c + QPointF(lado, -8 if n != 2 else 16), str(n))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        c = lugar(*r["escolhida"][:2])
+        for cor, largura in (("#0f1626", 5), ("white", 2)):
+            p.setPen(QPen(QColor(cor), largura))
+            p.drawEllipse(c, 10, 10)
 
     def desenhar_lagrange(self, p, r, w, h):
         """Mapa que gira com a Lua: Terra, Lua, L1 e L2 ficam parados."""
@@ -360,7 +480,11 @@ class TelaOrbita(QWidget):
         for botao in (self.vista_longe, self.vista_perto):
             botao.hide()
             botao.clicked.connect(lambda: self.mapa.update())
-        corpo.addLayout(linha_de(self.vista_longe, self.vista_perto, espaco=10))
+        self.vista_rotas = QRadioButton("Mapa de rotas")        # so no rendezvous
+        self.vista_rotas.hide()
+        self.vista_rotas.clicked.connect(lambda: self.mapa.update())
+        corpo.addLayout(linha_de(self.vista_longe, self.vista_perto, self.vista_rotas,
+                                 espaco=10))
         self.mapa = MapaOrbita(self)
         corpo.addWidget(self.mapa, 1)
 
@@ -441,13 +565,35 @@ class TelaOrbita(QWidget):
         self.campos_rdv = QWidget()
         rdv = QGridLayout(self.campos_rdv)
         rdv.setContentsMargins(0, 0, 0, 0)
-        for linha, (chave, nome, padrao) in enumerate(
-                (("minha", "Sua órbita (km)", "200"),
-                 ("alvo", "Órbita do alvo (km)", "420"),
-                 ("fase", "Alvo à sua frente (graus)", "40"))):
+        for k, nome in enumerate(("Perigeu (km)", "Apogeu (km)", "Inclinação (graus)"), 1):
+            rdv.addWidget(rotulo(nome, fraco=True), 0, k)
+        for linha, (nome, chave, altura) in enumerate((("Sua nave", "minha", "200"),
+                                                       ("Alvo", "alvo", "420")), 1):
             rdv.addWidget(rotulo(nome), linha, 0)
-            rdv.addWidget(self.entrada(chave, padrao), linha, 1)
-        rdv.setColumnStretch(2, 1)
+            rdv.addWidget(self.entrada(chave, altura), linha, 1)
+            rdv.addWidget(self.entrada(chave + "_ap", ""), linha, 2)
+            self.campos[chave + "_ap"].setPlaceholderText("circular")
+            rdv.addWidget(self.entrada(chave + "_inc", "51,6"), linha, 3)
+        for k, (chave, nome, padrao) in enumerate(
+                (("fase", "Alvo à sua frente (graus)", "40"),
+                 ("giro", "Giro do perigeu do alvo (graus)", "0"),
+                 ("espera", "Esperar no máximo (h)", ""),
+                 ("limite", "Gastar no máximo (m/s)", ""),
+                 ("sair", "Sair em (h)", ""),
+                 ("viajar", "Viajar por (min)", ""))):
+            rdv.addWidget(rotulo(nome), 3 + k // 2, 2 * (k % 2))
+            rdv.addWidget(self.entrada(chave, padrao), 3 + k // 2, 2 * (k % 2) + 1)
+        for chave in ("espera", "limite"):
+            self.campos[chave].setPlaceholderText("automático")
+        self.criterio = QComboBox()
+        self.criterio.addItems(rendezvous.CRITERIOS)
+        self.criterio.currentIndexChanged.connect(lambda _: self.criterio_mudou())
+        rdv.addWidget(rotulo("Escolher a rota por"), 6, 0)
+        rdv.addWidget(self.criterio, 6, 1, 1, 2)
+        for chave in ("sair", "viajar"):
+            self.campos[chave].setEnabled(False)
+        rdv.setColumnStretch(4, 1)
+        rdv.setHorizontalSpacing(10)
         self.campos_rdv.hide()
         corpo.addWidget(self.campos_rdv)
         self.campos_lag = QWidget()
@@ -589,6 +735,11 @@ class TelaOrbita(QWidget):
                                  f"Perto de {self.destino.currentText()}" if lag else "Perto da Lua")
         self.vista_longe.setVisible(i > 0)
         self.vista_perto.setVisible(i > 0)
+        self.vista_rotas.setVisible(rdv)
+        if rdv:
+            self.vista_rotas.setChecked(True)
+        elif self.vista_rotas.isChecked():
+            self.vista_longe.setChecked(True)
         if lag:
             self.vista_perto.setChecked(True)
         self.velocidade.setCurrentText("100000x" if lag else "20000x" if lua else "1000x")
@@ -607,6 +758,29 @@ class TelaOrbita(QWidget):
         for chave in ("intervalo", "erro"):         # so valem com as correcoes
             self.campos[chave].setEnabled(self.manter.isChecked())
 
+    def criterio_mudou(self):
+        self.arrumar_criterio()
+        self.calcular()
+
+    def arrumar_criterio(self):
+        livre = self.criterio.currentText() == rendezvous.CRITERIOS[3]
+        for chave in ("sair", "viajar"):            # nos outros, so mostram a resposta
+            self.campos[chave].setEnabled(livre)
+
+    def escolher_ponto(self, saida, viagem):
+        """Clique no mapa de rotas."""
+        self.escrever_rota(saida, viagem)
+        self.criterio.blockSignals(True)
+        self.criterio.setCurrentText(rendezvous.CRITERIOS[3])
+        self.criterio.blockSignals(False)
+        self.criterio_mudou()
+
+    def escrever_rota(self, saida, viagem):
+        for chave, valor in (("sair", saida / 3600), ("viajar", viagem / 60)):
+            self.campos[chave].blockSignals(True)       # isto nao e a pessoa digitando
+            self.campos[chave].setText(f"{valor:.4f}".replace(".", ","))
+            self.campos[chave].blockSignals(False)
+
     def da_terra_mudou(self):
         self.arrumar_da_terra()
         self.calcular()
@@ -624,7 +798,7 @@ class TelaOrbita(QWidget):
         return dict(destino=self.destino.currentText(),
                     campos={k: c.text() for k, c in self.campos.items()},
                     precisa=self.precisa.isChecked(), manter=self.manter.isChecked(),
-                    da_terra=self.da_terra.isChecked(),
+                    da_terra=self.da_terra.isChecked(), criterio=self.criterio.currentText(),
                     estagios=[b.textos() for b in self.estagios],
                     escolhas=[c.currentIndex() for _, c in self.linhas_queima])
 
@@ -639,6 +813,10 @@ class TelaOrbita(QWidget):
         for caixa, chave in ((self.precisa, "precisa"), (self.manter, "manter"),
                              (self.da_terra, "da_terra")):
             caixa.setChecked(m[chave])
+        self.criterio.blockSignals(True)
+        self.criterio.setCurrentText(m["criterio"])
+        self.criterio.blockSignals(False)
+        self.arrumar_criterio()
         self.arrumar_manter()
         self.arrumar_da_terra()
         self.vista_longe.setChecked(True)
@@ -679,6 +857,9 @@ class TelaOrbita(QWidget):
             except ValueError:
                 raise ValueError(f"{nome}: digite um numero.")
 
+        def ou_vazio(chave, nome):
+            return numero(chave, nome) if self.campos[chave].text().strip() else None
+
         try:
             estagios, avisos = [], []
             for i, bloco in enumerate(self.estagios):
@@ -702,17 +883,32 @@ class TelaOrbita(QWidget):
                 viagem = (None, None)
                 if self.da_terra.isChecked():
                     viagem = (numero("saida", "Orbita de partida"),
-                              numero("viagem", "Tempo de viagem")
-                              if self.campos["viagem"].text().strip() else None)
+                              ou_vazio("viagem", "Tempo de viagem"))
                 r = lagrange.planejar(
                     self.destino.currentText(), numero("desvio", "Desvio inicial"),
                     numero("dias", "Duracao"), self.manter.isChecked(),
                     numero("intervalo", "Intervalo"), numero("erro", "Erro das queimas"),
                     estagios, carga, escolha, *viagem)
             elif self.destino.currentIndex() == 2:
+                def orbita(chave, nome):            # apogeu vazio = circular
+                    perigeu = numero(chave, f"{nome}, perigeu")
+                    apogeu = ou_vazio(chave + "_ap", f"{nome}, apogeu")
+                    return (perigeu, perigeu if apogeu is None else apogeu,
+                            numero(chave + "_inc", f"{nome}, inclinacao"))
+
+                criterio, ponto = self.criterio.currentText(), None
+                espera = ou_vazio("espera", "Espera maxima")
+                if criterio == rendezvous.CRITERIOS[3]:
+                    ponto = (numero("sair", "Sair em") * 3600,
+                             numero("viajar", "Viajar por") * 60)
                 r = rendezvous.planejar(
-                    numero("minha", "Sua orbita"), numero("alvo", "Orbita do alvo"),
-                    numero("fase", "Angulo do alvo"), estagios, carga, escolha)
+                    orbita("minha", "Sua nave"), orbita("alvo", "Alvo"),
+                    numero("fase", "Angulo do alvo"), numero("giro", "Giro do perigeu"),
+                    criterio, estagios, carga, escolha,
+                    None if espera is None else espera * 3600,
+                    ou_vazio("limite", "Gastar no maximo"), ponto)
+                if ponto is None:
+                    self.escrever_rota(*r["escolhida"][:2])
             elif self.destino.currentIndex() == 1:
                 funcao = (lunar_preciso.planejar if self.precisa.isChecked()
                           else orbital.planejar_lua)
@@ -807,13 +1003,14 @@ class TelaOrbita(QWidget):
             ponto, = eixo.plot([], [], "o", color=TEXTO, markersize=4, animated=True)
             self.curvas.append((chave, eixo, linha, ponto))
             eixo.set_title(titulo, fontsize=9)
-            eixo.set_xlabel(unidade, fontsize=7, labelpad=1)
+            if eixo.get_subplotspec().is_last_row():
+                eixo.set_xlabel(unidade, fontsize=7, labelpad=1)
             eixo.tick_params(labelsize=7)
             eixo.grid(True, alpha=0.4)
             eixo.ticklabel_format(axis="y", useOffset=False)    # sem "+1.934e2"
             for t in self.resultado["queimas"]:
                 eixo.axvline(t / self.divisor, color=VERMELHO, linestyle="--", linewidth=0.8)
-        self.figura.subplots_adjust(left=0.11, right=0.97, top=0.92, bottom=0.11,
+        self.figura.subplots_adjust(left=0.11, right=0.97, top=0.92, bottom=0.15,
                                     wspace=0.3, hspace=0.35)
         self.tela_graficos.draw()
 

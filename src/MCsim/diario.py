@@ -204,7 +204,9 @@ def tabela_orbita(r):
     if lag:
         t.update(distancia_ponto_km=d["dist"], desvio_x_m=d["gx"], desvio_y_m=d["gy"])
     elif rdv:
-        t.update(distancia_alvo_m=d["dist"], acima_do_alvo_m=d["rx"], a_frente_do_alvo_m=d["ry"])
+        t.update(inclinacao_graus=d["inc"], distancia_alvo_m=d["dist"], acima_do_alvo_m=d["rx"],
+                 a_frente_do_alvo_m=d["ry"], ao_lado_do_alvo_m=d["rz"],
+                 posicao_x_m=d["px"], posicao_y_m=d["py"], posicao_z_m=d["pz"])
     else:
         t.update(posicao_x_m=d["px"], posicao_y_m=d["py"])
         if lua:
@@ -246,7 +248,7 @@ def abrir_missao(caminho, padrao, opcoes):
     padrao: a missao inicial do programa. Ela diz o que pode existir e preenche o
     que faltar (um arquivo de antes de um campo novo, por exemplo).
     opcoes: {"motores", "motores_orbita", "unidades", "destinos", "cenarios",
-    "max_estagios", "max_extras"}.
+    "max_estagios", "max_extras", "criterios"}.
     """
     ruim = ValueError("Este arquivo não é uma missão do MOONCraude.")
     try:
@@ -300,6 +302,7 @@ def abrir_missao(caminho, padrao, opcoes):
     for e in o["estagios"]:
         existe(e["motor"], opcoes["motores_orbita"], "O motor")
         existe(e["un"], opcoes["unidades"], "A unidade")
+    existe(o["criterio"], opcoes["criterios"], "O critério")
     existe(o["destino"], opcoes["destinos"], "O destino")
     existe(m["cenario"], opcoes["cenarios"], "O cenário")
     existe(m["modo"], (0, 1, 2), "O modo")
