@@ -227,11 +227,12 @@ class Mapa(QWidget):
         voo = j.voo
         eventos = {nome: t for nome, t in j.marcos} if j.dados else {}
         t = j.agora if j.dados else 0.0
-        separou = voo.booster and t >= eventos.get("Separacao", math.inf)
+        tem_booster = len(voo.estagios) == 3
+        separou = tem_booster and t >= eventos.get("Separacao", math.inf)
         sem_nucleo = t >= eventos.get("Corte do nucleo", math.inf)
         cortou = t >= eventos.get("Corte final", math.inf)
         qtd_texto = j.valor("b_qtd")
-        if voo.booster and qtd_texto.isdigit() and 6 <= int(qtd_texto) <= 40:
+        if tem_booster and qtd_texto.isdigit() and 6 <= int(qtd_texto) <= 40:
             self._vulkan(p, w, h, int(qtd_texto), t, separou, sem_nucleo, cortou)
             return
         u, cx, base = h / 12, w / 2, h - h / 6        # u = unidade do desenho
@@ -254,11 +255,11 @@ class Mapa(QWidget):
         poligono("#ffffff", (-0.4, base_sup + 2), (0.4, base_sup + 2), (0, base_sup + 3.2))
         if sem_nucleo and not cortou:
             chama(0, base_sup)
-        if voo.booster and not separou:
+        if tem_booster and not separou:
             for x in (-0.85, 0.85):                    # desenha 2 (um de cada lado)
                 poligono("#e8833a", (x - 0.33, 0), (x + 0.33, 0), (x, 3.6))
                 chama(x, 0)
-        if voo.booster:
+        if tem_booster:
             self._texto(p, 8, 12, "boosters soltos" if separou
                         else f"{qtd_texto} boosters")
 
@@ -917,17 +918,11 @@ class Janela(QMainWindow):
 
     def mostrar_motores(self):
         """Escreve quais motores estão queimando no instante atual."""
-        eventos = dict(self.marcos)
-        passou = lambda nome: self.agora >= eventos.get(nome, math.inf) - 1e-6
         voo = self.voo
-        if passou("Corte final"):
-            acesos = []
-        elif passou("Corte do nucleo"):
-            acesos = [("Superior", "s", voo.superior)]
-        else:
-            acesos = [("Núcleo", "n", voo.nucleo)]
-            if voo.booster and not passou("Separacao"):
-                acesos.insert(0, ("Boosters", "b", voo.booster))
+        # os três blocos da tela, de baixo para cima (sem boosters, são dois)
+        partes = ESTAGIOS[-len(voo.estagios):]
+        fase = voo.fases[int(self.dados["fase"][self.indice()]) - 1]
+        acesos = [(partes[i][1], partes[i][0], voo.estagios[i]) for i in fase.ligados]
         u = self.dados["pot"][self.indice()]
         linhas = [f"{nome}: {self.qtd[p]}x {e.motor.upper()} {max(u, e.minimo):.0%}"
                   for nome, p, e in acesos]

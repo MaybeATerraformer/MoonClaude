@@ -26,18 +26,15 @@ def delta_v_restante(voo, info):
 
     Negativo = faltou (o ajuste empresta um propelente "virtual" para medir).
     """
-    massa = info["corte"][4]
-    sup = voo.superior
-    seco = voo.carga + sup.estrutura
-    if "Corte do nucleo" in info["marcos"]:            # ja esta no superior
-        return sup.isp_vac * G0 * math.log(massa / seco)
-
-    # chegou na orbita ainda no nucleo: sobra o resto do nucleo E o superior
-    nuc = voo.nucleo
-    resto = max(nuc.propelente - nuc.consumo * info["queima_nucleo"], 0.0)
-    dv_nucleo = nuc.isp_vac * G0 * math.log(massa / (massa - resto))
-    dv_superior = sup.isp_vac * G0 * math.log((seco + sup.propelente) / seco)
-    return dv_nucleo + dv_superior
+    massa, dv = info["corte"][4], 0.0
+    *de_baixo, ultimo = info["presos"]
+    for i in de_baixo:          # chegou em orbita antes: eles ainda tem propelente
+        e = voo.estagios[i]
+        resto = max(e.propelente - e.consumo * info["queima"][i], 0.0)
+        dv += e.isp_vac * G0 * math.log(massa / (massa - resto))
+        massa -= resto + e.estrutura
+    e = voo.estagios[ultimo]
+    return dv + e.isp_vac * G0 * math.log(massa / (voo.carga + e.estrutura))
 
 
 class Avaliador:
@@ -97,9 +94,9 @@ def ajustar(voo, simular, dt=0.2):
     """
     from scipy.optimize import least_squares
     avaliar = Avaliador(voo, simular, physics.velocidade_alvo(voo.perigeu, voo.apogeu))
-    voo.extra_virtual = min(2000.0, 0.8 * voo.superior.estrutura)
-    fim_queima = (voo.nucleo.propelente / voo.nucleo.consumo
-                  + voo.superior.propelente / voo.superior.consumo)
+    voo.extra_virtual = min(2000.0, 0.8 * voo.estagios[-1].estrutura)
+    # os boosters (se houver) queimam junto com o de cima: nao somam tempo
+    fim_queima = sum(f.ate for f in voo.fases if f.corta)
 
     def nota(p, passo):
         return sum(e * e for e in avaliar(p, passo))

@@ -31,10 +31,24 @@ struct Estagio {
     double minimo;       // menor potência (1 = não reduz)
 };
 
+const int MAX_ESTAGIOS = 8;              // igual ao do bridgepycpp.py
+const int MAX_FASES = MAX_ESTAGIOS + 1;  // uma por estágio + motores desligados
+
+// Um trecho do voo (ver a classe Fase no physics.py). Em vez de uma lista de
+// estágios, cada um tem a sua posição fixa: 1 = sim, 0 = não.
+struct Fase {
+    double area;                 // área frontal, m^2
+    double ate;                  // s de queima do "relogio", em potência máxima
+    int relogio;                 // qual estágio marca o fim (-1 = não acaba)
+    int corta;                   // pode desligar na velocidade da órbita?
+    int ligado[MAX_ESTAGIOS];    // quem está queimando
+    int solta[MAX_ESTAGIOS];     // quem é solto no fim
+};
+
 struct Voo {
-    Estagio nucleo, superior, booster;
-    int tem_booster;     // 1 = sim, 0 = não (C++ não tem "None")
-    double areas[4];     // área frontal nas fases 1, 2, 3 e 4, m^2
+    Estagio estagios[MAX_ESTAGIOS];   // de baixo para cima
+    Fase fases[MAX_FASES];            // a última é a de motores desligados
+    int n_estagios, n_fases;          // quantos valem de verdade
     double carga, perigeu, apogeu, t_separacao;
     double angulo_manobra, guia_a, guia_b, extra_virtual;
     double limite_g, q_reduz, pot_maxq;
@@ -46,12 +60,12 @@ struct Constantes {      // vêm do physics.py (que pega da PySpace)
 };
 
 struct Info {            // o resumo do voo
-    double t_separacao;  // instantes dos eventos; -1 = não aconteceu
-    double t_nucleo;
-    double t_final;
+    double t_evento[MAX_FASES];   // quando cada fase acabou; -1 = não aconteceu
+    double t_final;               // corte final; -1 = não aconteceu
     double perigeu, apogeu, sobra;
     double corte[5];     // estado no corte final
-    double queima_nucleo;
+    double queima[MAX_ESTAGIOS];  // s que cada um queimou, em potência máxima
+    int fase_corte;               // em que fase foi o corte final (1, 2, 3...)
 };
 
 // O estado do foguete: r, theta, vr, vt, m (mesma ordem do Python).
@@ -138,10 +152,9 @@ Motor motores(const Voo& voo, int fase, double h, const Constantes& c, double u 
         total.consumo += f * e.consumo;
     };
 
-    if (fase == 1) { somar(voo.booster); somar(voo.nucleo); }
-    else if (fase == 2) somar(voo.nucleo);
-    else if (fase == 3) somar(voo.superior);
-    return total;                            // fase 4: tudo zero
+    for (int i = 0; i < voo.n_estagios; ++i)
+        if (voo.fases[fase - 1].ligado[i]) somar(voo.estagios[i]);
+    return total;                            // ninguém ligado: tudo zero
 }
 
 // ramo = instante que decide QUAL trecho vale (ver inclinacao_nariz no physics.py)
@@ -155,7 +168,7 @@ double inclinacao_nariz(const Voo& voo, double t, const Estado& e, const Constan
         double fracao = (t - c.t_vertical) / c.t_manobra;
         return (90 - voo.angulo_manobra * fracao) * (PI / 180.0);   // graus -> rad
     }
-    if (ramo < voo.t_separacao)                             // curva gravitacional
+    if (ramo < voo.t_separacao - 1e-9)                      // curva gravitacional
         return std::atan2(vr, vt - c.omega_local * r);
     return std::atan(voo.guia_a + voo.guia_b * (t - voo.t_separacao));  // tangente linear
 }
@@ -173,13 +186,13 @@ Arrasto arrasto(const Voo& voo, int fase, const Estado& e, const Constantes& c) 
     double rho = atmosfera(r - c.raio, c).rho;
     double ur = vr, ut = vt - c.omega_local * r;     // velocidade em relação ao ar
     double v = std::hypot(ur, ut);
-    double k = 0.5 * rho * coef_arrasto(r - c.raio, c) * voo.areas[fase - 1] * v;
+    double k = 0.5 * rho * coef_arrasto(r - c.raio, c) * voo.fases[fase - 1].area * v;
     return {-k * ur, -k * ut, 0.5 * rho * v * v};
 }
 
 // quanto os motores devem entregar agora (ver potencia() no physics.py)
 double potencia(const Voo& voo, int fase, double t, const Estado& y, const Constantes& c) {
-    if (fase == 4 || (voo.limite_g <= 0 && voo.q_reduz <= 0)) return 1.0;
+    if (fase == voo.n_fases || (voo.limite_g <= 0 && voo.q_reduz <= 0)) return 1.0;
     double r = y[0], m = y[4];
     Arrasto arr = arrasto(voo, fase, y, c);
     double u = 1.0;
@@ -195,21 +208,20 @@ double potencia(const Voo& voo, int fase, double t, const Estado& y, const Const
     double disc = nd * nd - (arr.radial * arr.radial + arr.tangencial * arr.tangencial) + am * am;
     double teto = -nd + std::sqrt(std::fmax(disc, 0.0));
 
-    const Estagio* lig[2];
+    const Estagio* lig[MAX_ESTAGIOS];
     int n = 0;
-    if (fase == 1) { lig[n++] = &voo.booster; lig[n++] = &voo.nucleo; }
-    else if (fase == 2) lig[n++] = &voo.nucleo;
-    else lig[n++] = &voo.superior;
+    for (int i = 0; i < voo.n_estagios; ++i)
+        if (voo.fases[fase - 1].ligado[i]) lig[n++] = &voo.estagios[i];
 
     double p = atmosfera(r - c.raio, c).p;
-    double cheio[2], soma = 0.0;
+    double cheio[MAX_ESTAGIOS], soma = 0.0;
     for (int i = 0; i < n; ++i) {
         cheio[i] = lig[i]->emp_vac - (lig[i]->emp_vac - lig[i]->emp_nm) * p / 101325;
         soma += cheio[i] * std::fmax(u, lig[i]->minimo);
     }
     if (soma <= teto) return u;
 
-    bool preso[2] = {false, false};
+    bool preso[MAX_ESTAGIOS] = {};              // {} = todos começam em false
     double fixo, livre;
     auto somar = [&]() {
         fixo = livre = 0.0;
@@ -298,7 +310,7 @@ void registrar(const Voo& voo, double* linha, double t, const Estado& y, int fas
 
 // o Python pergunta isto para saber se a biblioteca compilada está em dia
 extern "C" int colunas() { return COLUNAS; }
-extern "C" int versao() { return 7; }   // muda quando a física muda
+extern "C" int versao() { return 8; }   // muda quando a física muda
 
 // =============================================================================
 // 6. A simulação (a função principal que o Python usa)
@@ -312,36 +324,46 @@ extern "C" int simular(const Voo* voo_ptr, const Constantes* c_ptr, double durac
     const Voo& voo = *voo_ptr;          // * = "o que está nesse endereço"
     const Constantes& c = *c_ptr;
 
-    double massa = voo.nucleo.propelente + voo.nucleo.estrutura
-                 + voo.superior.propelente + voo.superior.estrutura + voo.carga;
-    if (voo.tem_booster) massa += voo.booster.propelente + voo.booster.estrutura;
+    double massa = voo.carga;
+    for (int i = 0; i < voo.n_estagios; ++i)
+        massa += voo.estagios[i].propelente + voo.estagios[i].estrutura;
     Estado y = {c.raio, 0.0, 0.0, c.omega_local * c.raio, massa};
 
-    *info = {-1, -1, -1, 0, 0, 0, {0, 0, 0, 0, 0}, 0};
-    double atraso_b = 0, atraso_n = 0, atraso_s = 0;   // ver physics.py
-    int fase = voo.tem_booster ? 1 : 2;     // condição ? se_sim : se_não
+    *info = {};                             // tudo zero...
+    info->t_final = -1;                     // ...menos o que significa "não aconteceu"
+    for (double& t_ev : info->t_evento) t_ev = -1;
+    double* queima = info->queima;          // s queimados por estágio (ver physics.py)
+    int fase = 1;
+    const int final = voo.n_fases;          // a fase de motores desligados
     int n = 0;                              // linhas escritas
-
-    double fim_nucleo = voo.nucleo.propelente / voo.nucleo.consumo;
-    double fim_superior = fim_nucleo
-        + (voo.superior.propelente + voo.extra_virtual) / voo.superior.consumo;
 
     // velocidade alvo (vis-viva)
     double rp = c.raio + voo.perigeu * 1000;
     double a_alvo = c.raio + (voo.perigeu + voo.apogeu) * 500;
     double v_alvo = std::sqrt(c.mu * (2 / rp - 1 / a_alvo));
 
-    // tempo equivalente a 100% que falta para o próximo evento "de relógio" e a
-    // rapidez com que ele passa (ver relogio() no physics.py)
-    auto relogio = [&](double agora, double u, double& ritmo) {
-        if (fase == 1) { ritmo = std::fmax(u, voo.booster.minimo);
-                         return voo.t_separacao - (agora - atraso_b); }
-        if (fase == 2) { ritmo = std::fmax(u, voo.nucleo.minimo);
-                         return fim_nucleo - (agora - atraso_n); }
-        if (fase == 3) { ritmo = std::fmax(u, voo.superior.minimo);
-                         return fim_superior - (agora - atraso_n - atraso_s); }
+    // queima que falta para a fase acabar e a rapidez com que ela passa
+    // (ver relogio() no physics.py)
+    auto relogio = [&](const Fase& f, double u, double& ritmo) {
         ritmo = 1.0;
-        return HUGE_VAL;                        // "infinito": nunca chega
+        if (f.relogio < 0) return HUGE_VAL;     // "infinito": nunca acaba
+        const Estagio& e = voo.estagios[f.relogio];
+        ritmo = std::fmax(u, e.minimo);
+        double ate = f.ate;
+        if (fase == final - 1) ate += voo.extra_virtual / e.consumo;
+        return ate - queima[f.relogio];
+    };
+    bool solto[MAX_ESTAGIOS] = {};
+    // marca os estágios soltos no fim da fase e devolve a massa que vai embora
+    auto soltar = [&](const Fase& f) {
+        double total = 0.0;
+        for (int i = 0; i < voo.n_estagios; ++i) {
+            if (!f.solta[i]) continue;
+            const Estagio& e = voo.estagios[i];
+            solto[i] = true;
+            total += e.propelente + e.estrutura - std::fmin(e.consumo * queima[i], e.propelente);
+        }
+        return total;
     };
     // registra antes e depois, descarta a massa e troca de fase
     bool estourou = false;                  // faltou memória para os dados?
@@ -361,10 +383,12 @@ extern "C" int simular(const Voo* voo_ptr, const Constantes* c_ptr, double durac
         double e = std::sqrt(std::fmax(1 + 2 * energia * h2 / (c.mu * c.mu), 0.0));
         info->perigeu = (a * (1 - e) - c.raio) / 1000;
         info->apogeu = (a * (1 + e) - c.raio) / 1000;
-        info->sobra = y[4] - voo.carga - voo.superior.estrutura;
-        if (fase == 2) info->sobra -= voo.nucleo.estrutura;   // núcleo ainda preso
+        info->sobra = y[4] - voo.carga;
+        for (int j = 0; j < voo.n_estagios; ++j)
+            if (!solto[j]) info->sobra -= voo.estagios[j].estrutura;
+        info->fase_corte = fase;
         for (int j = 0; j < 5; ++j) info->corte[j] = y[j];
-        evento(agora, y, 4, 0.0);
+        evento(agora, y, final, 0.0);
     };
 
     int passos = static_cast<int>(std::nearbyint(duracao / dt));
@@ -377,13 +401,14 @@ extern "C" int simular(const Voo* voo_ptr, const Constantes* c_ptr, double durac
         // --- avança de t até t + dt, parando EXATAMENTE em cada evento ---
         double agora = t, resta = dt;
         while (resta > 1e-12) {
-            if ((fase == 2 || fase == 3) && y[3] >= v_alvo - 1e-6) {
+            const Fase& f = voo.fases[fase - 1];
+            if (f.corta && y[3] >= v_alvo - 1e-6) {
                 corte_final(agora, y);          // já chegou na velocidade
                 continue;
             }
             double u = potencia(voo, fase, agora, y, c);
             double ritmo;
-            double falta = relogio(agora, u, ritmo);
+            double falta = relogio(f, u, ritmo);
             // o sub-passo também para nas trocas de trecho da guiagem
             double limite = resta;
             for (double tg : {c.t_vertical, c.t_vertical + c.t_manobra, voo.t_separacao})
@@ -392,7 +417,7 @@ extern "C" int simular(const Voo* voo_ptr, const Constantes* c_ptr, double durac
             bool bateu_relogio = falta / ritmo <= limite;   // o evento cai aqui
             Estado novo = h > 0 ? rk4(voo, agora, y, h, fase, c, u) : y;
 
-            bool cruzou = (fase == 2 || fase == 3) && y[3] < v_alvo && v_alvo <= novo[3];
+            bool cruzou = f.corta && y[3] < v_alvo && v_alvo <= novo[3];
             if (cruzou) {                       // instante exato: método de Newton
                 h = h * (v_alvo - y[3]) / (novo[3] - y[3]);
                 for (int k = 0; k < 3; ++k) {
@@ -403,30 +428,21 @@ extern "C" int simular(const Voo* voo_ptr, const Constantes* c_ptr, double durac
                 novo = rk4(voo, agora, y, h, fase, c, u);
             }
 
-            if (fase == 1) atraso_b += (1 - std::fmax(u, voo.booster.minimo)) * h;
-            if (fase == 1 || fase == 2) atraso_n += (1 - std::fmax(u, voo.nucleo.minimo)) * h;
-            if (fase == 3) atraso_s += (1 - std::fmax(u, voo.superior.minimo)) * h;
+            for (int j = 0; j < voo.n_estagios; ++j)
+                if (f.ligado[j]) queima[j] += std::fmax(u, voo.estagios[j].minimo) * h;
             y = novo;
             agora += h;
             resta -= h;
 
-            if (cruzou) {
-                corte_final(agora, y);
-            } else if (bateu_relogio && fase == 1) {
-                info->t_separacao = agora;
-                double queima = voo.booster.propelente / voo.booster.consumo;
-                evento(agora, y, 2, voo.booster.propelente + voo.booster.estrutura
-                       - voo.booster.consumo * std::fmin(agora - atraso_b, queima));
-            } else if (bateu_relogio && fase == 2) {
-                info->t_nucleo = agora;
-                evento(agora, y, 3, voo.nucleo.estrutura);
-            } else if (bateu_relogio && fase == 3) {
-                corte_final(agora, y);          // acabou o propelente
+            if (cruzou || (bateu_relogio && fase == final - 1)) {
+                corte_final(agora, y);          // chegou na velocidade ou secou
+            } else if (bateu_relogio) {
+                info->t_evento[fase - 1] = agora;
+                evento(agora, y, fase + 1, soltar(f));
             }
         }
         if (y[0] < c.raio - 1) break;       // caiu no chão
     }
     if (estourou) return -1;
-    info->queima_nucleo = (info->t_final >= 0 ? info->t_final : 0) - atraso_n;
     return n;
 }

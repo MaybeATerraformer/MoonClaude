@@ -32,9 +32,19 @@ class Estagio(ct.Structure):
                  "minimo")]
 
 
+MAX_ESTAGIOS = 8            # igual ao do C++; mudar um pede mudar o outro
+MAX_FASES = MAX_ESTAGIOS + 1
+
+
+class Fase(ct.Structure):
+    _fields_ = [("area", ct.c_double), ("ate", ct.c_double), ("relogio", ct.c_int),
+                ("corta", ct.c_int), ("ligado", ct.c_int * MAX_ESTAGIOS),
+                ("solta", ct.c_int * MAX_ESTAGIOS)]
+
+
 class Voo(ct.Structure):
-    _fields_ = ([("nucleo", Estagio), ("superior", Estagio), ("booster", Estagio),
-                 ("tem_booster", ct.c_int), ("areas", ct.c_double * 4)]
+    _fields_ = ([("estagios", Estagio * MAX_ESTAGIOS), ("fases", Fase * MAX_FASES),
+                 ("n_estagios", ct.c_int), ("n_fases", ct.c_int)]
                 + [(n, ct.c_double) for n in
                    ("carga", "perigeu", "apogeu", "t_separacao",
                     "angulo_manobra", "guia_a", "guia_b", "extra_virtual",
@@ -48,9 +58,10 @@ class Constantes(ct.Structure):
 
 
 class Info(ct.Structure):
-    _fields_ = ([(n, ct.c_double) for n in
-                 ("t_separacao", "t_nucleo", "t_final", "perigeu", "apogeu", "sobra")]
-                + [("corte", ct.c_double * 5), ("queima_nucleo", ct.c_double)])
+    _fields_ = ([("t_evento", ct.c_double * MAX_FASES)]
+                + [(n, ct.c_double) for n in ("t_final", "perigeu", "apogeu", "sobra")]
+                + [("corte", ct.c_double * 5), ("queima", ct.c_double * MAX_ESTAGIOS),
+                   ("fase_corte", ct.c_int)])
 
 
 _lib = ct.CDLL(str(_achar_biblioteca()))
@@ -63,23 +74,31 @@ _lib.simular.restype = ct.c_int
 NOMES = ("t", "h", "v", "g", "twr", "q", "m", "x", "vr", "vt", "fase", "pot")
 
 # uma libphysics.so antiga escreveria as colunas trocadas: melhor recusar
-if (not hasattr(_lib, "versao") or _lib.versao() != 7
+if (not hasattr(_lib, "versao") or _lib.versao() != 8
         or _lib.colunas() != len(NOMES)):
     raise ImportError("libphysics.so desatualizada: compile o physics.cpp de novo")
 
 
 def _estagio(e):
-    """physics.Estagio -> struct do C++ (None vira tudo zero)."""
-    if e is None:
-        return Estagio()
+    """physics.Estagio -> struct do C++."""
     return Estagio(*(getattr(e, nome) for nome, _ in Estagio._fields_))
+
+
+def _fase(f, n):
+    """physics.Fase -> struct do C++. Lá, "ligados" vira um 0 ou 1 por estágio."""
+    marca = lambda quais: (ct.c_int * MAX_ESTAGIOS)(*(int(i in quais) for i in range(n)))
+    return Fase(f.area, f.ate, f.relogio, int(f.corta), marca(f.ligados), marca(f.solta))
 
 
 def simular(voo, duracao=None, dt=0.05):
     """Mesmo contrato do physics.simular: devolve (dados, info)."""
     duracao = duracao or voo.duracao_max
-    v = Voo(_estagio(voo.nucleo), _estagio(voo.superior), _estagio(voo.booster),
-            1 if voo.booster else 0, (ct.c_double * 4)(*voo.areas), voo.carga, voo.perigeu, voo.apogeu,
+    n_est, n_fases = len(voo.estagios), len(voo.fases)
+    if n_est > MAX_ESTAGIOS or n_fases > MAX_FASES:
+        raise ValueError(f"O foguete passa de {MAX_ESTAGIOS} estagios.")
+    v = Voo((Estagio * MAX_ESTAGIOS)(*map(_estagio, voo.estagios)),
+            (Fase * MAX_FASES)(*(_fase(f, n_est) for f in voo.fases)),
+            n_est, n_fases, voo.carga, voo.perigeu, voo.apogeu,
             voo.t_separacao, voo.angulo_manobra, voo.guia_a, voo.guia_b,
             voo.extra_virtual, voo.limite_g, voo.q_reduz, voo.pot_maxq)
     c = Constantes(physics.G0, physics.MU, physics.RAIO, physics.OMEGA_LOCAL,
@@ -97,14 +116,15 @@ def simular(voo, duracao=None, dt=0.05):
     # pega de 12 em 12: coluna 0 é o tempo, coluna 1 a altitude, ...
     dados = {nome: plano[i::len(NOMES)] for i, nome in enumerate(NOMES)}
 
-    marcos = {nome: t for nome, t in (("Separacao", info.t_separacao),
-                                      ("Corte do nucleo", info.t_nucleo),
-                                      ("Corte final", info.t_final)) if t >= 0}
+    marcos = {f.evento: t for f, t in zip(voo.fases, info.t_evento) if t >= 0}
     cortou = info.t_final >= 0
+    if cortou:
+        marcos["Corte final"] = info.t_final
     return dados, dict(marcos=marcos,
                        orbita=(info.perigeu, info.apogeu) if cortou else None,
                        corte=list(info.corte) if cortou else None,
-                       queima_nucleo=info.queima_nucleo,
+                       presos=voo.presos(info.fase_corte) if cortou else [],
+                       queima=info.queima[:n_est],
                        sobra=info.sobra if cortou else None)
 
 

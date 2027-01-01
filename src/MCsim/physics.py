@@ -91,12 +91,27 @@ class Estagio:
 
 
 @dataclass
+class Fase:
+    """Um trecho do voo: do fim da fase anterior até o próximo evento.
+
+    Os estágios são citados pela posição na lista Voo.estagios (0, 1, 2...).
+    A fase acaba quando o estágio "relogio" queimou "ate" segundos, contados em
+    potência máxima e desde que ele acendeu (voando a 50%, o relógio anda a 50%).
+    """
+    ligados: tuple        # estágios queimando
+    area: float           # área frontal, m^2
+    relogio: int = -1     # qual estágio marca o fim (-1 = a fase não acaba)
+    ate: float = 0.0      # s de queima desse estágio, em potência máxima
+    solta: tuple = ()     # estágios soltos no fim
+    evento: str = ""      # nome do evento que encerra a fase
+    corta: bool = False   # pode desligar ao chegar na velocidade da órbita?
+
+
+@dataclass
 class Voo:
     """Tudo o que a simulação precisa saber sobre UMA missão."""
-    nucleo: Estagio
-    superior: Estagio
-    booster: Estagio | None    # None = foguete sem boosters
-    areas: tuple               # área frontal em cada fase (1, 2, 3 e 4), m^2
+    estagios: tuple            # de baixo para cima; o último é o que chega em órbita
+    fases: tuple               # em ordem; a última é sempre a de motores desligados
     carga: float               # carga útil, kg
     perigeu: float             # órbita pedida, km de altitude
     apogeu: float              # órbita pedida, km de altitude
@@ -110,6 +125,32 @@ class Voo:
     limite_g: float = 0.0      # teto de aceleração em g (0 = sem teto)
     q_reduz: float = 0.0       # kPa; acima disso reduz a potência (0 = não)
     pot_maxq: float = 1.0      # potência usada acima de q_reduz (0 a 1)
+
+    def presos(self, fase):
+        """Quais estágios ainda fazem parte do foguete na fase (1, 2, 3...)."""
+        soltos = {i for f in self.fases[:fase - 1] for i in f.solta}
+        return [i for i in range(len(self.estagios)) if i not in soltos]
+
+
+def fases_do_foguete(estagios, areas, t_separacao=None):
+    """A lista de fases de um foguete em que cada estágio acende quando o de baixo acaba.
+
+    estagios: de baixo para cima. Com t_separacao, o primeiro são os boosters,
+    que queimam junto com o segundo e saem nesse instante.
+    areas: uma por fase, contando a última (motores desligados).
+    """
+    fases, primeiro = [], 0
+    if t_separacao is not None:
+        fases.append(Fase((0, 1), areas[0], relogio=0, ate=t_separacao, solta=(0,),
+                          evento="Separacao"))
+        primeiro = 1
+    for i in range(primeiro, len(estagios)):
+        e, ultimo = estagios[i], i == len(estagios) - 1
+        fases.append(Fase((i,), areas[len(fases)], relogio=i, ate=e.propelente / e.consumo,
+                          solta=() if ultimo else (i,),
+                          evento="Corte final" if ultimo else "Corte do nucleo",
+                          corta=True))
+    return tuple(fases) + (Fase((), areas[len(fases)]),)
 
 
 # =============================================================================
@@ -158,7 +199,7 @@ def densidade_alta(h):
 #     vt     velocidade tangencial (para o lado), m/s
 #     m      massa atual, kg
 #
-# As "fases" do voo:
+# "fase" é a posição na lista voo.fases, contando a partir de 1. Na Soyuz:
 #     1 = boosters + núcleo     2 = só o núcleo
 #     3 = estágio superior      4 = motores desligados
 
@@ -168,8 +209,7 @@ def motores(voo, fase, h, u=1.0):
     u = potência pedida; cada motor respeita o próprio mínimo.
     Simplificação: empuxo e consumo caem juntos (o Isp não muda).
     """
-    ligados = {1: (voo.booster, voo.nucleo), 2: (voo.nucleo,),
-               3: (voo.superior,), 4: ()}[fase]
+    ligados = [voo.estagios[i] for i in voo.fases[fase - 1].ligados]
     p, _ = atmosfera(h)                # "_" = valor que não vamos usar
     empuxo = consumo = 0.0
     for e in ligados:
@@ -198,7 +238,8 @@ def inclinacao_nariz(voo, t, estado, ramo=None):
         fracao = (t - T_VERTICAL) / T_MANOBRA       #    vai de 0 até 1
         return math.radians(90 - voo.angulo_manobra * fracao)
 
-    if ramo < voo.t_separacao:                      # 3) curva gravitacional:
+    # (1e-9: o relógio da separação é uma soma e pode parar um fio de cabelo antes)
+    if ramo < voo.t_separacao - 1e-9:               # 3) curva gravitacional:
         # o nariz segue o vento (velocidade em relação ao ar), então quem
         # vai deitando a trajetória é a própria gravidade
         return math.atan2(vr, vt - OMEGA_LOCAL * r)
@@ -231,13 +272,13 @@ def arrasto(voo, fase, estado):
     v = math.hypot(ur, ut)                     # sqrt(ur^2 + ut^2)
     # D = 1/2 * rho * v^2 * Cd * A, apontando contra a velocidade.
     # Aqui k já carrega um "v"; multiplicar por (-ur, -ut) dá o outro e a direção.
-    k = 0.5 * rho * coef_arrasto(r - RAIO) * voo.areas[fase - 1] * v
+    k = 0.5 * rho * coef_arrasto(r - RAIO) * voo.fases[fase - 1].area * v
     return -k * ur, -k * ut, 0.5 * rho * v * v
 
 
 def potencia(voo, fase, t, estado):
     """Quanto os motores devem entregar agora (0 a 1)."""
-    if fase == 4 or (voo.limite_g <= 0 and voo.q_reduz <= 0):
+    if not voo.fases[fase - 1].ligados or (voo.limite_g <= 0 and voo.q_reduz <= 0):
         return 1.0
     r, _, vr, vt, m = estado
     arr_r, arr_t, q = arrasto(voo, fase, estado)
@@ -256,7 +297,7 @@ def potencia(voo, fase, t, estado):
     disc = nd * nd - (arr_r**2 + arr_t**2) + (voo.limite_g * G0 * m)**2
     teto = -nd + math.sqrt(max(disc, 0.0))
 
-    ligados = {1: (voo.booster, voo.nucleo), 2: (voo.nucleo,), 3: (voo.superior,)}[fase]
+    ligados = [voo.estagios[i] for i in voo.fases[fase - 1].ligados]
     p, _ = atmosfera(r - RAIO)
     cheios = [(e.emp_vac - (e.emp_vac - e.emp_nm) * p / 101325, e.minimo)
               for e in ligados]
@@ -375,40 +416,39 @@ def simular(voo, duracao=None, dt=0.05):
       info:  marcos  = {nome do evento: instante}
              orbita  = (perigeu, apogeu) no corte final, ou None
              corte   = estado no corte final, ou None
-             sobra   = propelente que restou no superior (kg), ou None
+             sobra   = propelente que restou no foguete (kg), ou None
+             presos  = estágios que ainda estavam no foguete no corte final
+             queima  = s que cada estágio queimou, contados em potência máxima
     """
     duracao = duracao or voo.duracao_max
-    nucleo, superior, booster = voo.nucleo, voo.superior, voo.booster
+    estagios = voo.estagios
 
     # --- condições iniciais: parado na plataforma ---
-    massa = nucleo.cheio + superior.cheio + voo.carga
-    massa += booster.cheio if booster else 0
+    massa = sum(e.cheio for e in estagios) + voo.carga
     # "parado" no chão, mas já girando junto com a Terra (vt não é zero!)
     y = [RAIO, 0.0, 0.0, OMEGA_LOCAL * RAIO, massa]
 
     dados = {k: [] for k in ("t", "h", "v", "g", "twr", "q", "m", "x",
                                 "vr", "vt", "fase", "pot")}
-    fase, marcos, orbita, corte = (1 if booster else 2), {}, None, None
-
-    fim_nucleo = nucleo.propelente / nucleo.consumo
-    fim_superior = fim_nucleo + (superior.propelente
-                                 + voo.extra_virtual) / superior.consumo
+    fase, marcos, orbita, corte, presos = 1, {}, None, None, []
     v_alvo = velocidade_alvo(voo.perigeu, voo.apogeu)
-    # quanto tempo de queima cada estágio "economizou" por voar reduzido.
-    # t - atraso = tempo equivalente a 100% de potência
-    atraso_b = atraso_n = atraso_s = 0.0
+    # quanto cada estágio já queimou, em segundos de potência máxima
+    queima = [0.0] * len(estagios)
 
-    # tempo equivalente a 100% que falta para o próximo evento "de relógio", e a
-    # rapidez com que ele passa (1 = potência cheia). O evento de velocidade
-    # (corte final) é tratado à parte.
-    def relogio(fase, agora, u):
-        if fase == 1:
-            return voo.t_separacao - (agora - atraso_b), max(u, booster.minimo)
-        if fase == 2:
-            return fim_nucleo - (agora - atraso_n), max(u, nucleo.minimo)
-        if fase == 3:
-            return fim_superior - (agora - atraso_n - atraso_s), max(u, superior.minimo)
-        return math.inf, 1.0
+    # queima que falta para a fase acabar, e a rapidez com que ela passa (1 =
+    # potência cheia). O evento de velocidade (corte final) é tratado à parte.
+    def relogio(f, u):
+        if f.relogio < 0:
+            return math.inf, 1.0
+        e, ate = estagios[f.relogio], f.ate
+        if fase == final - 1:                   # só o ajuste usa (ver guiagem.py)
+            ate += voo.extra_virtual / e.consumo
+        return ate - queima[f.relogio], max(u, e.minimo)
+
+    def massa_solta(f):
+        """Estrutura dos estágios soltos + o propelente que sobrou neles."""
+        return sum(estagios[i].cheio - min(estagios[i].consumo * queima[i],
+                                           estagios[i].propelente) for i in f.solta)
 
     def evento(nome, agora, y, proxima, solta):
         """Registra antes e depois, descarta a massa e troca de fase."""
@@ -419,14 +459,14 @@ def simular(voo, duracao=None, dt=0.05):
         registrar(voo, dados, agora, y, fase)     # primeiro instante DEPOIS
 
     def corte_final(agora, y):
-        nonlocal orbita, corte, sobra
+        nonlocal orbita, corte, sobra, presos
         orbita, corte = orbita_atual(y), list(y)      # list() faz uma cópia
-        sobra = y[4] - voo.carga - superior.estrutura
-        if fase == 2:                       # cortou ainda com o núcleo preso
-            sobra -= nucleo.estrutura
-        evento("Corte final", agora, y, 4, 0.0)
+        presos = voo.presos(fase)
+        sobra = y[4] - voo.carga - sum(estagios[i].estrutura for i in presos)
+        evento("Corte final", agora, y, final, 0.0)
 
     sobra = None
+    final = len(voo.fases)              # a fase de motores desligados
     passos = round(duracao / dt)
     for i in range(passos + 1):
         t = i * dt      # multiplicar não acumula erro, ao contrário de t += dt
@@ -437,11 +477,12 @@ def simular(voo, duracao=None, dt=0.05):
         # --- avança de t até t + dt, parando EXATAMENTE em cada evento ---
         agora, resta = t, dt
         while resta > 1e-12:
-            if fase in (2, 3) and y[3] >= v_alvo - 1e-6:
+            f = voo.fases[fase - 1]
+            if f.corta and y[3] >= v_alvo - 1e-6:
                 corte_final(agora, y)             # já chegou na velocidade
                 continue
             u = potencia(voo, fase, agora, y)     # fica constante no sub-passo
-            falta, ritmo = relogio(fase, agora, u)
+            falta, ritmo = relogio(f, u)
             # o sub-passo também para nas trocas de trecho da guiagem
             trocas = [tg - agora for tg in (T_VERTICAL, T_VERTICAL + T_MANOBRA,
                                             voo.t_separacao) if tg - agora > 1e-12]
@@ -455,7 +496,7 @@ def simular(voo, duracao=None, dt=0.05):
                            agora, y, hh)
             novo = passo(h) if h > 0 else list(y)
 
-            cruzou = fase in (2, 3) and y[3] < v_alvo <= novo[3]
+            cruzou = f.corta and y[3] < v_alvo <= novo[3]
             if cruzou:
                 # a velocidade alvo foi cruzada DENTRO do sub-passo: acha o
                 # instante exato pelo método de Newton (3 voltas bastam)
@@ -466,30 +507,18 @@ def simular(voo, duracao=None, dt=0.05):
                     h -= (novo[3] - v_alvo) / acel
                 novo = passo(h)
 
-            # quanto tempo de queima cada estágio "economizou" por voar reduzido
-            if fase == 1:
-                atraso_b += (1 - max(u, booster.minimo)) * h
-            if fase in (1, 2):
-                atraso_n += (1 - max(u, nucleo.minimo)) * h
-            if fase == 3:
-                atraso_s += (1 - max(u, superior.minimo)) * h
+            for i in f.ligados:
+                queima[i] += max(u, estagios[i].minimo) * h
             y, agora, resta = novo, agora + h, resta - h
 
-            if cruzou:
-                corte_final(agora, y)
-            elif bateu_relogio and fase == 1:
-                # solta os boosters: estrutura + o propelente que sobrou neles
-                queimado = min(agora - atraso_b, booster.propelente / booster.consumo)
-                evento("Separacao", agora, y, 2, booster.cheio - booster.consumo * queimado)
-            elif bateu_relogio and fase == 2:
-                evento("Corte do nucleo", agora, y, 3, nucleo.estrutura)
-            elif bateu_relogio and fase == 3:     # acabou o propelente
-                corte_final(agora, y)
+            if cruzou or (bateu_relogio and fase == final - 1):
+                corte_final(agora, y)           # chegou na velocidade ou secou
+            elif bateu_relogio:
+                evento(f.evento, agora, y, fase + 1, massa_solta(f))
 
         if y[0] < RAIO - 1:
             break                                 # caiu no chão
 
     info = dict(marcos=marcos, orbita=orbita, corte=corte,
-                queima_nucleo=marcos.get("Corte final", 0) - atraso_n,
-                sobra=sobra)
+                sobra=sobra, presos=presos, queima=queima)
     return dados, info

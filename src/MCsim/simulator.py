@@ -208,7 +208,7 @@ def montar_foguete(campos, carga, perigeu=200.0, apogeu=200.0):
         raise ValueError(f"{quem} so {int(tempo)} s (precisa passar de {minimo:.0f} s): "
                          "confira propelente, altura ou capacidade.")
 
-    estagios = [nucleo, superior] + ([booster] if booster else [])
+    estagios = ([booster] if booster else []) + [nucleo, superior]      # de baixo para cima
     massa = sum(e.cheio for e in estagios) + carga
     empuxo = nucleo.emp_nm + (booster.emp_nm if booster else 0)
     twr = empuxo / (massa * G0)
@@ -227,8 +227,10 @@ def montar_foguete(campos, carga, perigeu=200.0, apogeu=200.0):
     a_boosters = nb * circulo(diametro("b_diam")) if nb else 0
     fim = queima_nucleo + superior.propelente / superior.consumo
     angulo, guia_a, guia_b = GUIA_SOYUZ            # ponto de partida do ajuste
-    VOO = physics.Voo(nucleo=nucleo, superior=superior, booster=booster,
-                      areas=(a_nucleo + a_boosters, a_nucleo, a_superior, a_superior),
+    areas = ([a_nucleo + a_boosters] if booster else []) + [a_nucleo, a_superior, a_superior]
+    VOO = physics.Voo(estagios=tuple(estagios),
+                      fases=physics.fases_do_foguete(estagios, areas,
+                                                     t_sep if booster else None),
                       carga=carga,
                       perigeu=perigeu, apogeu=apogeu, t_separacao=t_sep,
                       duracao_max=float(max(600, math.ceil(fim + 60))),
