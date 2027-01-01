@@ -43,7 +43,8 @@ class Voo(ct.Structure):
 
 class Constantes(ct.Structure):
     _fields_ = [(n, ct.c_double) for n in
-                ("g0", "mu", "raio", "omega_local", "cd", "t_vertical", "t_manobra")]
+                ("g0", "mu", "raio", "omega_local", "cd", "t_vertical", "t_manobra",
+                 "cd_rarefeito", "cd_base", "cd_topo")]
 
 
 class Info(ct.Structure):
@@ -62,7 +63,7 @@ _lib.simular.restype = ct.c_int
 NOMES = ("t", "h", "v", "g", "twr", "q", "m", "x", "vr", "vt", "fase", "pot")
 
 # uma libphysics.so antiga escreveria as colunas trocadas: melhor recusar
-if (not hasattr(_lib, "versao") or _lib.versao() != 6
+if (not hasattr(_lib, "versao") or _lib.versao() != 7
         or _lib.colunas() != len(NOMES)):
     raise ImportError("libphysics.so desatualizada: compile o physics.cpp de novo")
 
@@ -82,7 +83,8 @@ def simular(voo, duracao=None, dt=0.05):
             voo.t_separacao, voo.angulo_manobra, voo.guia_a, voo.guia_b,
             voo.extra_virtual, voo.limite_g, voo.q_reduz, voo.pot_maxq)
     c = Constantes(physics.G0, physics.MU, physics.RAIO, physics.OMEGA_LOCAL,
-                   physics.CD, physics.T_VERTICAL, physics.T_MANOBRA)
+                   physics.CD, physics.T_VERTICAL, physics.T_MANOBRA,
+                   physics.CD_RAREFEITO, physics.CD_BASE, physics.CD_TOPO)
 
     capacidade = round(duracao / dt) + 10          # sobra para os eventos
     buffer = (ct.c_double * (capacidade * len(NOMES)))()     # memória para o C++

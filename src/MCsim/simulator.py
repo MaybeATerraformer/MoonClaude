@@ -2,7 +2,7 @@
 A janela fica em window.py.
 
 A fisica do voo fica em physics.py (deixe os dois arquivos na mesma pasta).
-Simplificacoes: Cd constante, sem reducao de potencia, sem coifa/torre de escape,
+Simplificacoes: Cd nao depende do Mach, sem reducao de potencia, sem coifa/torre de escape,
 sem vento; da rotacao entra a parte alinhada com a orbita de 51,6 graus.
 """
 import math

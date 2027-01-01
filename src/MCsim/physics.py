@@ -37,7 +37,9 @@ INCLINACAO = math.radians(51.6)    # inclinação da órbita, saindo de Baikonur
 # Num modelo 2D só dá para usar a parte da rotação alinhada com o plano da órbita.
 OMEGA_LOCAL = OMEGA * math.cos(INCLINACAO)
 
-CD = 0.5                           # coeficiente de arrasto (estimativa, constante)
+CD = 0.5                           # coeficiente de arrasto no ar denso (estimativa)
+CD_RAREFEITO = 2.2                 # no ar rarefeito (valor usual para satélites)
+CD_BASE, CD_TOPO = 90e3, 150e3     # m: faixa onde um vira o outro (estimativa)
 
 T_VERTICAL = 10.0                  # s subindo reto logo após a decolagem
 T_MANOBRA = 10.0                   # s inclinando o nariz (o "empurrãozinho" inicial)
@@ -205,6 +207,18 @@ def inclinacao_nariz(voo, t, estado, ramo=None):
     return math.atan(voo.guia_a + voo.guia_b * (t - voo.t_separacao))
 
 
+def coef_arrasto(h):
+    """Cd na altitude h (m): sobe de CD até CD_RAREFEITO numa curva em S.
+
+    É a integral de uma taxa de crescimento. Com taxa constante sairia uma reta,
+    com uma quina em cada ponta. Aqui a taxa começa e termina em zero:
+        S(f) = integral de 6*s*(1 - s) ds, de 0 até f = 3*f^2 - 2*f^3
+    onde f vai de 0 (em CD_BASE) até 1 (em CD_TOPO).
+    """
+    f = min(max((h - CD_BASE) / (CD_TOPO - CD_BASE), 0.0), 1.0)
+    return CD + (CD_RAREFEITO - CD) * f * f * (3 - 2 * f)
+
+
 def arrasto(voo, fase, estado):
     """Devolve (arrasto radial N, arrasto tangencial N, pressão dinâmica Pa).
 
@@ -217,7 +231,7 @@ def arrasto(voo, fase, estado):
     v = math.hypot(ur, ut)                     # sqrt(ur^2 + ut^2)
     # D = 1/2 * rho * v^2 * Cd * A, apontando contra a velocidade.
     # Aqui k já carrega um "v"; multiplicar por (-ur, -ut) dá o outro e a direção.
-    k = 0.5 * rho * CD * voo.areas[fase - 1] * v
+    k = 0.5 * rho * coef_arrasto(r - RAIO) * voo.areas[fase - 1] * v
     return -k * ur, -k * ut, 0.5 * rho * v * v
 
 

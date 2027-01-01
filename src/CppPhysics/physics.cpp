@@ -42,6 +42,7 @@ struct Voo {
 
 struct Constantes {      // vêm do physics.py (que pega da PySpace)
     double g0, mu, raio, omega_local, cd, t_vertical, t_manobra;
+    double cd_rarefeito, cd_base, cd_topo;
 };
 
 struct Info {            // o resumo do voo
@@ -161,12 +162,18 @@ double inclinacao_nariz(const Voo& voo, double t, const Estado& e, const Constan
 
 struct Arrasto { double radial, tangencial, q; };
 
+// Cd na altitude h: curva em S entre cd e cd_rarefeito (ver physics.py)
+double coef_arrasto(double h, const Constantes& c) {
+    double f = std::fmin(std::fmax((h - c.cd_base) / (c.cd_topo - c.cd_base), 0.0), 1.0);
+    return c.cd + (c.cd_rarefeito - c.cd) * f * f * (3 - 2 * f);
+}
+
 Arrasto arrasto(const Voo& voo, int fase, const Estado& e, const Constantes& c) {
     double r = e[0], vr = e[2], vt = e[3];
     double rho = atmosfera(r - c.raio, c).rho;
     double ur = vr, ut = vt - c.omega_local * r;     // velocidade em relação ao ar
     double v = std::hypot(ur, ut);
-    double k = 0.5 * rho * c.cd * voo.areas[fase - 1] * v;
+    double k = 0.5 * rho * coef_arrasto(r - c.raio, c) * voo.areas[fase - 1] * v;
     return {-k * ur, -k * ut, 0.5 * rho * v * v};
 }
 
@@ -291,7 +298,7 @@ void registrar(const Voo& voo, double* linha, double t, const Estado& y, int fas
 
 // o Python pergunta isto para saber se a biblioteca compilada está em dia
 extern "C" int colunas() { return COLUNAS; }
-extern "C" int versao() { return 6; }   // muda quando a física muda
+extern "C" int versao() { return 7; }   // muda quando a física muda
 
 // =============================================================================
 // 6. A simulação (a função principal que o Python usa)
