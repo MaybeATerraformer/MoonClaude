@@ -287,6 +287,8 @@ def abrir_missao(caminho, padrao, opcoes):
     opcoes: {"motores", "motores_orbita", "unidades", "destinos", "cenarios",
     "max_estagios", "max_extras", "criterios", "criterios_p", "planetas", "estilingues"}.
     """
+    from planejador import (            # aqui dentro: só abrir missão precisa dele
+        COMECOS, ESTAGIO, ETAPA, FAIXA, MAX_ETAPAS, MAX_FAIXAS, TIPOS, MAX_ESTAGIOS as MAX_NAVE)
     ruim = ValueError("Este arquivo não é uma missão do MOONCraude.")
     try:
         with open(caminho, encoding="utf-8") as arquivo:
@@ -348,7 +350,27 @@ def abrir_missao(caminho, padrao, opcoes):
         existe(nome, opcoes["estilingues"], "O planeta")
     existe(o["destino"], opcoes["destinos"], "O destino")
     existe(m["cenario"], opcoes["cenarios"], "O cenário")
-    existe(m["modo"], (0, 1, 2), "O modo")
+    existe(m["modo"], (0, 1, 2, 3), "O modo")
+    m["plano"] = [juntar(FAIXA, f, "lançamento da missão") for f in m["plano"]]
+    if not 1 <= len(m["plano"]) <= MAX_FAIXAS:
+        raise ValueError(f"A missão precisa ter de 1 a {MAX_FAIXAS} lançamentos.")
+    modelo = {k[2:]: v for k, v in padrao["lancamento"].items() if k.startswith("s_")}
+    for f in m["plano"]:
+        f["campos"] = juntar(padrao["lancamento"], f["campos"], "foguete da missão")
+        f["extras"] = [juntar(modelo, e, "foguete da missão") for e in f["extras"]]
+        f["estagios"] = [juntar(ESTAGIO, e, "nave da missão") for e in f["estagios"]]
+        f["etapas"] = [juntar(ETAPA, e, "etapas da missão") for e in f["etapas"]]
+        if not (1 <= len(f["estagios"]) <= MAX_NAVE and len(f["etapas"]) <= MAX_ETAPAS
+                and len(f["extras"]) <= opcoes["max_extras"]):
+            raise ValueError("A missão tem estágios ou etapas demais.")
+        existe(f["comeco"], COMECOS, "O começo")
+        for e in f["etapas"]:
+            existe(e["tipo"], TIPOS, "A etapa")
+        for e in f["estagios"]:
+            existe(e["motor"], opcoes["motores_orbita"], "O motor")
+        for motor in [v for k, v in f["campos"].items() if k.endswith("_motor")] + [
+                e["motor"] for e in f["extras"]]:
+            existe(motor, opcoes["motores"], "O motor")
     # 0 = automatico; o resto e o numero do estagio
     o["escolhas"] = [k if type(k) is int and 0 <= k <= len(o["estagios"]) else 0
                      for k in o["escolhas"]]

@@ -69,7 +69,7 @@ def gastar(dvs, estagios, carga, escolha):
     props = [e["prop"] for e in estagios]
     k = 0                                       # estagio de baixo ainda preso
     queimas = []
-    estados = [dict(prop=sum(props), dv=capacidade(estagios, props, 0, carga), k=0)]
+    estados = [dict(prop=sum(props), props=list(props), dv=capacidade(estagios, props, 0, carga), k=0)]
     for n, dv in enumerate(dvs):
         pedido = escolha[n] if n < len(escolha) else None
         descartado = 0.0
@@ -100,7 +100,7 @@ def gastar(dvs, estagios, carga, escolha):
                 k += 1
         queimas.append(dict(usados=usados, duracao=duracao, falta=max(falta, 0.0),
                             descartado=descartado))
-        estados.append(dict(prop=sum(props[k:]),
+        estados.append(dict(prop=sum(props[k:]), props=list(props),
                             dv=capacidade(estagios, props, k, carga), k=k))
     return queimas, estados
 

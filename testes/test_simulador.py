@@ -28,7 +28,9 @@ import interplanetario                   # noqa: E402
 import jacobi                            # noqa: E402
 import lagrange                          # noqa: E402
 import physics                           # noqa: E402
+import planejador                        # noqa: E402
 import planetas                          # noqa: E402
+import rendezvous                        # noqa: E402
 import rotas                             # noqa: E402
 import simulator                         # noqa: E402
 
@@ -153,6 +155,81 @@ class Voyager2(unittest.TestCase):
         self.assertTrue(r["precisa"])
         self.assertLess(r["total"], 7350)               # a busca dá perto de 7250
         self.assertGreater(r["total"], 7000)
+
+
+class Missao(unittest.TestCase):
+    """O planejador: a massa de uma etapa é o começo da próxima."""
+    LUA = planejador.COMECOS[2]
+
+    def faixa(self, nome, estagio, carga, etapas, **mais):
+        motor, qtd, prop, seca = estagio
+        etapas = [dict(planejador.ETAPA, tipo=t, **campos) for t, campos in etapas]
+        return dict(planejador.FAIXA, nome=nome, carga=carga, etapas=etapas, estagios=[
+            dict(motor=motor, qtd=qtd, prop=prop, seca=seca)], **mais)
+
+    def chinesa(self, altura_da_nave="100"):
+        return [self.faixa("Lanyue", ("s592", "1", "13", "1,5"), "12500",
+                           [("Ir para a Lua", dict(alt="200"))], comeco=self.LUA),
+                self.faixa("Mengzhou", ("s592", "2", "11,5", "2,5"), "13000",
+                           [("Ir para a Lua", dict(alt=altura_da_nave)),
+                            ("Acoplar", dict(alvo="Lanyue"))], comeco=self.LUA, dia="14")]
+
+    def test_acoplar_na_lua(self):
+        r = planejador.planejar(simulator, self.chinesa())
+        self.assertTrue(r["fecha"], r["veredito"])
+        self.assertEqual(r["juntas"], {"Lanyue": "Mengzhou"})
+        pousador, nave, junta = r["etapas"][1], r["etapas"][3], r["etapas"][4]
+        gasto = nave["prop"] - junta["prop"]
+        self.assertAlmostEqual(junta["depois"], nave["depois"] + pousador["depois"] - gasto,
+                               delta=0.01)
+        # a ordem dos lançamentos na tela não muda a conta
+        outra = planejador.planejar(simulator, self.chinesa()[::-1])
+        self.assertAlmostEqual(outra["etapas"][2]["resta"], junta["resta"], places=6)
+
+    def test_rendezvous_na_lua(self):
+        """Chega mesmo no alvo, gastando pouco mais que o mínimo teórico (Hohmann)."""
+        r = rendezvous.planejar((100, 100, 0), (200, 200, 0), 90, 0, "Gastar menos",
+                                NAVE, 3e3, corpo=rendezvous.LUA)
+        minimo = sum(planejador.hohmann(rendezvous.LUA, 100, 0, 200, 0)[0])
+        self.assertLess(r["series"]["dist"][-1], 1)
+        self.assertGreater(r["total"], minimo - 0.5)
+        self.assertLess(r["total"], 1.1 * minimo)
+
+    def test_diz_por_que_nao_fecha(self):
+        r = planejador.planejar(simulator, self.chinesa(altura_da_nave="200"))
+        self.assertFalse(r["fecha"])
+        self.assertIn("perto demais", r["veredito"])
+        r = planejador.planejar(simulator, [self.faixa(
+            "Sonda", ("s592", "1", "5", "1"), "60000", [("Ir para a Lua", dict(alt="100")),
+                                                       ("Esperar", {})], comeco=self.LUA),
+            self.faixa("A", ("s592", "1", "5", "1"), "1", [("Acoplar", dict(alvo="B"))],
+                       comeco=planejador.COMECOS[1]),
+            self.faixa("B", ("s592", "1", "5", "1"), "1", [("Acoplar", dict(alvo="A"))],
+                       comeco=planejador.COMECOS[1])])
+        self.assertIn("faltam", r["etapas"][1]["problema"])
+        self.assertFalse(r["etapas"][2]["feita"])           # parou antes da espera
+        self.assertIn("esperando uma pela outra", " ".join(
+            x.get("problema", "") for x in r["etapas"]))
+
+    def test_lancar_e_seguir(self):
+        """Dois foguetes, encontro em órbita da Terra, e o último estágio que segue junto."""
+        def pronto(nome):
+            campos, extras, _ = foguetes.FOGUETES[nome]
+            return dict(foguete=nome, campos=campos, extras=extras)
+        modulo = self.faixa("Módulo", ("s592", "1", "4", "1"), "15000",
+                            [("Mudar de órbita", dict(alt="350"))], **pronto("Proton-M"))
+        soyuz = self.faixa("Soyuz", ("s592", "1", "0,9", "1"), "5000",
+                           [("Acoplar", dict(alvo="Módulo"))], dia="2", **pronto("Soyuz-2.1a"))
+        memoria = {}
+        with contextlib.redirect_stdout(io.StringIO()):
+            r = planejador.planejar(simulator, [modulo, soyuz], memoria)
+            junto = planejador.planejar(simulator, [dict(modulo, levar=True)], memoria)
+        self.assertTrue(r["fecha"], r["veredito"])
+        self.assertAlmostEqual(r["etapas"][1]["dv"], 87.3, delta=0.5)
+        self.assertAlmostEqual(r["etapas"][3]["resta"], 88, delta=5)
+        # a nave com o estágio junto fica com a massa dele a mais
+        antes, depois = junto["etapas"][0]["antes"], junto["etapas"][0]["depois"]
+        self.assertGreater(depois - antes, 4185)
 
 
 if __name__ == "__main__":

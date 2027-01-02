@@ -395,6 +395,10 @@ class Janela(QMainWindow):
         self.tela_manual = TelaManual(self.veredito_manual)
         self.paginas.addWidget(self.tela_manual)
 
+        from window_planejador import TelaPlanejador  # vários lançamentos em uma missão só
+        self.tela_missao = TelaPlanejador(self, sim, self.veredito_missao)
+        self.paginas.addWidget(self.tela_missao)
+
         self.diario_lancamento = []
         self.tabela_diario, self.diario_mostrado = None, None
         self.pasta = QStandardPaths.writableLocation(          # a ultima pasta usada
@@ -473,14 +477,14 @@ class Janela(QMainWindow):
 
         # seletor do perfil de missao
         self.perfis = QButtonGroup(self)
-        for i, texto in enumerate(("Lançamento", "Em órbita", "Pilotar")):
+        for i, texto in enumerate(("Lançamento", "Em órbita", "Pilotar", "Missão")):
             botao = QPushButton(texto)
             botao.setObjectName("perfil")
             botao.setCheckable(True)                   # fica "afundado" quando ativo
             botao.setChecked(i == 0)
             self.perfis.addButton(botao, i)
             linha.addWidget(botao)
-            botao.setVisible(i < 2)                    # o Pilotar se abre pelo menu
+            botao.setVisible(i != 2)                   # o Pilotar se abre pelo menu
         self.perfis.idClicked.connect(self.trocar_perfil)
         # valem para o modo que estiver aberto
         for texto, acao in (("Diário", self.janela_do_diario),
@@ -498,6 +502,11 @@ class Janela(QMainWindow):
         self.veredito_orbita.setAlignment(self.veredito.alignment())
         self.veredito_orbita.hide()
         linha.addWidget(self.veredito_orbita, 1)
+        self.veredito_missao = rotulo("Clique em Calcular missão", fraco=True)
+        self.veredito_missao.setWordWrap(True)
+        self.veredito_missao.setAlignment(self.veredito.alignment())
+        self.veredito_missao.hide()
+        linha.addWidget(self.veredito_missao, 1)
         self.veredito_manual = rotulo("", fraco=True)
         self.veredito_manual.setAlignment(self.veredito.alignment())
         self.veredito_manual.hide()
@@ -505,7 +514,7 @@ class Janela(QMainWindow):
         return barra
 
     def trocar_perfil(self, numero):
-        """0 = lancamento, 1 = em orbita, 2 = pilotar."""
+        """0 = lancamento, 1 = em orbita, 2 = pilotar, 3 = missao."""
         self.parar()
         self.tela_orbita.parar()
         self.tela_manual.parar()
@@ -513,6 +522,7 @@ class Janela(QMainWindow):
         self.veredito.setVisible(numero == 0)
         self.veredito_orbita.setVisible(numero == 1)
         self.veredito_manual.setVisible(numero == 2)
+        self.veredito_missao.setVisible(numero == 3)
         if numero == 2:
             self.tela_manual.setFocus()            # para as setas funcionarem
         self.atualizar_diario()
@@ -795,10 +805,23 @@ class Janela(QMainWindow):
         """Preenche a tela de Lançamento com um dos foguetes de foguetes.py."""
         campos, extras, nota = FOGUETES[nome]
         self.perfis.button(0).click()
+        self.preencher_foguete(campos, extras)
+        self.avisar(f"{nota} Clique em Simular.")
+
+    def preencher_foguete(self, campos, extras):
         for chave, valor in campos.items():
             self.definir(chave, valor)
         self.trocar_extras(extras)
-        self.avisar(f"{nota} Clique em Simular.")
+
+    def abrir_foguete(self, campos, extras):
+        """O modo Missão manda para cá um dos lançamentos dele."""
+        self.perfis.button(0).click()
+        self.preencher_foguete(campos, extras)
+        self.confirmar()
+
+    def nome_do_foguete(self):
+        """O nome do foguete que está na tela de Lançamento."""
+        return foguetes.nome_de({k: self.valor(k) for k in self.campos}) or "Foguete da tela"
 
     # ------------------------------------------------------------------ simular
     def ler_lancamento(self):
@@ -1054,7 +1077,7 @@ class Janela(QMainWindow):
     # ------------------------------------------------------------------ diário e arquivos
     def diario_atual(self):
         return (self.diario_lancamento, self.tela_orbita.diario,
-                self.tela_manual.diario)[self.paginas.currentIndex()]
+                self.tela_manual.diario, self.tela_missao.diario)[self.paginas.currentIndex()]
 
     def janela_do_diario(self):
         """Uma janela só, que acompanha o modo aberto. Clicar leva o voo até lá."""
@@ -1105,8 +1128,10 @@ class Janela(QMainWindow):
                 self.tabela_diario.setItem(i, c, celula)
         self.tabela_diario.resizeRowsToContents()
         self.dica_diario.setText(
-            ("Simule um voo primeiro.", "Calcule uma manobra primeiro.", "")[modo] if not notas
+            ("Simule um voo primeiro.", "Calcule uma manobra primeiro.", "",
+             "Calcule a missão primeiro.")[modo] if not notas
             else "Pilotando, o voo não volta no tempo." if modo == 2
+            else "Cada linha é o fim de uma etapa." if modo == 3
             else "Clique em uma linha para levar o voo até aquele instante.")
 
     def diario_clicado(self, linha, _):
@@ -1122,7 +1147,7 @@ class Janela(QMainWindow):
     def recado(self, texto, ruim=False):
         """Escreve no aviso do modo aberto (ou na barra de cima, no Pilotar)."""
         peca = (self.aviso, self.tela_orbita.aviso,
-                self.veredito_manual)[self.paginas.currentIndex()]
+                self.veredito_manual, self.tela_missao.aviso)[self.paginas.currentIndex()]
         peca.setText(texto)
         pintar(peca, VERMELHO if ruim else VERDE)
 
@@ -1149,10 +1174,13 @@ class Janela(QMainWindow):
         elif modo == 2:
             self.tela_manual.parar()
             tabela = diario.tabela_manual(self.tela_manual.historia)
+        elif modo == 3 and self.tela_missao.resultado and not self.tela_missao.velho:
+            tabela = self.tela_missao.tabela_csv()
         else:
             self.recado("Ainda não há voo para salvar.", True)
             return
-        nome = ("voo_lancamento.csv", "voo_em_orbita.csv", "voo_pilotado.csv")[modo]
+        nome = ("voo_lancamento.csv", "voo_em_orbita.csv", "voo_pilotado.csv",
+                "missao.csv")[modo]
         caminho = self._escolher_para_salvar("Salvar voo", nome, ".csv", "Tabela CSV (*.csv)")
         if caminho:
             try:
@@ -1170,7 +1198,8 @@ class Janela(QMainWindow):
                                 if not k.startswith(tuple(sim.extras_em(self.campos)))},
                     extras=self.extras(),
                     orbita=self.tela_orbita.missao(),
-                    cenario=self.tela_manual.cenario.currentText())
+                    cenario=self.tela_manual.cenario.currentText(),
+                    plano=self.tela_missao.missao())
 
     def salvar_missao(self):
         caminho = self._escolher_para_salvar("Salvar missão", "missao.json", ".json",
@@ -1217,9 +1246,7 @@ class Janela(QMainWindow):
         if m is None:
             return
         orbita = self.tela_orbita
-        for chave, valor in m["lancamento"].items():
-            self.definir(chave, valor)
-        self.trocar_extras(m["extras"])
+        self.preencher_foguete(m["lancamento"], m["extras"])
         if not self.dados:                  # nada simulado ainda: desenha o foguete aberto
             try:
                 textos = {k: self.valor(k) for k in self.campos}
@@ -1230,6 +1257,7 @@ class Janela(QMainWindow):
             self.mapa.update()
         orbita.abrir_missao(m["orbita"])
         self.tela_manual.cenario.setCurrentText(m["cenario"])
+        self.tela_missao.trocar(m["plano"])
         self.perfis.button(m["modo"]).setChecked(True)
         self.trocar_perfil(m["modo"])
         if m["modo"] == 0:

@@ -25,7 +25,11 @@ def voar(sim, textos, carga=None):
     corte = info["marcos"].get("Corte final")
     n = sum(t <= (corte or dados["t"][-1]) for t in dados["t"])
     dados = {k: v[:n] for k, v in dados.items()}
-    return dict(nome=sim.NOME, voo=voo, carga=missao[2], resolveu=resolveu, sobra=sobra,
+    # o que restou no estágio que fez o corte final (kg); ele ainda está preso à carga
+    ultimo = voo.estagios[-1]
+    queimou = info["queima"][-1] if "queima" in info else 0.0
+    resto = max(ultimo.propelente - ultimo.consumo * queimou, 0.0)
+    return dict(nome=sim.NOME, voo=voo, resto=resto, carga=missao[2], resolveu=resolveu, sobra=sobra,
                 chegou=resolveu and sobra >= 0, dados=dados, corte=corte,
                 decolagem=dados["m"][0], twr=dados["twr"][0], g=max(dados["g"]),
                 q=max(dados["q"]))
